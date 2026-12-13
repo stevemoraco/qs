@@ -21,7 +21,7 @@ export default function IndexScreen() {
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <ActivityIndicator color={colors.primary} size="large" />
-      <Text style={[styles.text, { color: colors.mutedForeground }]}>QUANTUMSHIELD</Text>
+      <Text style={[styles.text, { color: colors.mutedForeground }]}>QUANTUM GROUP CHAT</Text>
     </View>
   );
 }

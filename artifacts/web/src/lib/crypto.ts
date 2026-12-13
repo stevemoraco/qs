@@ -1,5 +1,14 @@
 export const CIPHER_SUITE = "AES-256-GCM+ML-KEM-1024+ML-DSA-87";
 
+function bytesToBase64(bytes: Uint8Array): string {
+  // Chunked: spreading multi-megabyte buffers overflows the call stack.
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
 export async function encryptMessage(plaintext: string): Promise<{
   ciphertext: string;
   nonce: string;
@@ -21,7 +30,7 @@ export async function encryptMessage(plaintext: string): Promise<{
     rawKey.fill(0);
     throw err;
   } finally { input.fill(0); }
-  const ciphertext = btoa(String.fromCharCode(...new Uint8Array(encrypted)));
+  const ciphertext = bytesToBase64(new Uint8Array(encrypted));
   const nonceB64 = btoa(String.fromCharCode(...nonce));
   return { ciphertext, nonce: nonceB64, rawKey };
 }

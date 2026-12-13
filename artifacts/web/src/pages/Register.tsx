@@ -126,7 +126,7 @@ export default function Register() {
           <div className="w-8 h-8 bg-primary flex items-center justify-center">
             <Shield className="w-4 h-4 text-primary-foreground" />
           </div>
-          <span className="font-mono font-bold tracking-widest text-sm">QUANTUMSHIELD</span>
+          <span className="font-mono font-bold tracking-widest text-sm">QUANTUM GROUP CHAT</span>
         </div>
 
         <div className="border border-border/50 bg-card/50 p-8 backdrop-blur-sm">

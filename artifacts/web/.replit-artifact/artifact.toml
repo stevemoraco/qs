@@ -1,6 +1,6 @@
 kind = "web"
 previewPath = "/"
-title = "QuantumShield"
+title = "Quantum Group Chat"
 version = "1.0.0"
 id = "artifacts/web"
 router = "path"
@@ -21,6 +21,19 @@ run = "pnpm --filter @workspace/web run dev"
 build = [ "pnpm", "--filter", "@workspace/web", "run", "build" ]
 publicDir = "artifacts/web/dist/public"
 serve = "static"
+
+# Per-page SEO HTML (seo/pages.mjs) — exact routes first, SPA catch-all last.
+[[services.production.rewrites]]
+from = "/login"
+to = "/login.html"
+
+[[services.production.rewrites]]
+from = "/register"
+to = "/register.html"
+
+[[services.production.rewrites]]
+from = "/app"
+to = "/app.html"
 
 [[services.production.rewrites]]
 from = "/*"

@@ -186,7 +186,7 @@
   }
 
   body::before {
-    content: "QuantumShield privacy shield active";
+    content: "Quantum Group Chat privacy shield active";
     visibility: visible;
     display: flex;
     min-height: 100vh;

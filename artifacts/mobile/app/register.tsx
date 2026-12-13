@@ -145,7 +145,7 @@ export default function RegisterScreen() {
           <View style={[s.iconBox, { backgroundColor: colors.primary }]}>
             <Feather name="shield" size={20} color={colors.background} />
           </View>
-          <Text style={[s.brand, { color: colors.foreground }]}>QUANTUMSHIELD</Text>
+          <Text style={[s.brand, { color: colors.foreground }]}>QUANTUM GROUP CHAT</Text>
         </View>
 
         <Text style={[s.title, { color: colors.foreground }]}>CREATE HANDLE</Text>

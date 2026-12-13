@@ -64,3 +64,9 @@ attached_assets/
 # scope, so commits touching these files get rejected on push. Manage them
 # directly on GitHub or via a token with `workflow` scope.
 .github/workflows/
+
+# Repl-local configuration, scratch output and test identities
+.secrets/
+.replit-session.cookie
+artifacts/mobile/static-build/
+three-person-test*/

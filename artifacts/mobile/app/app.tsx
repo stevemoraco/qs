@@ -1519,7 +1519,7 @@ function ProfileModal({ visible, onClose, me, colors, codename, token }: {
     setDeviceKeyStatus(null);
     setError("");
     try {
-      await verifyDevice("Save QuantumShield device key");
+      await verifyDevice("Save Quantum Group Chat device key");
       const passcode = generateDevicePasscode();
       const res = await fetch(apiUrl("/auth/device-key/add"), {
         method: "POST",
@@ -1820,7 +1820,7 @@ export default function AppScreen() {
 
   const logout = usePostAuthLogout({
     mutation: {
-      onSuccess: async () => {
+      onSettled: async () => {
         clearVolatileMessageSecrets();
         trustedKeyBundleFingerprints.clear();
         await clearAuth();
@@ -1874,7 +1874,7 @@ export default function AppScreen() {
     setPrivacyLock((current) => ({ ...current, error: undefined }));
     setIsUnlockingPrivacy(true);
     try {
-      await verifyDevice("Unlock QuantumShield");
+      await verifyDevice("Unlock Quantum Group Chat");
       setPrivacyLock({ active: false, reason: "" });
     } catch (err: unknown) {
       setPrivacyLock((current) => ({
@@ -1921,7 +1921,7 @@ export default function AppScreen() {
           <View style={[styles.sidebarTop, { paddingTop: topPad + 12, borderBottomColor: colors.border }]}> 
             <View style={styles.brandRow}>
               <View style={[styles.iconBox, { backgroundColor: colors.primary }]}><Feather name="shield" size={14} color={colors.background} /></View>
-              <Text style={[styles.brand, { color: colors.foreground }]}>QUANTUMSHIELD</Text>
+              <Text style={[styles.brand, { color: colors.foreground }]}>QUANTUM GROUP CHAT</Text>
             </View>
             <View style={styles.headerActions}>
               <TouchableOpacity onPress={() => setShowProfile(true)} style={[styles.headerActionButton, { borderColor: colors.border }]} hitSlop={8} testID="button-profile-settings"><Feather name="settings" size={22} color={colors.mutedForeground} /></TouchableOpacity>

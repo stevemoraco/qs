@@ -1,5 +1,5 @@
-/* QuantumShield Service Worker */
-const CACHE_NAME = "quantumshield-v5";
+/* Quantum Group Chat Service Worker */
+const CACHE_NAME = "quantumshield-v8";
 const MODEL_CACHE_NAME = "quantumshield-models-v1";
 const MODEL_HOSTS = ["huggingface.co", "storage.googleapis.com", "tfhub.dev"];
 const MODEL_HOST_SUFFIXES = [".huggingface.co", ".hf.co", ".xethub.hf.co"];
@@ -8,6 +8,7 @@ const APP_SHELL = [
   "/app",
   "/index.html",
   "/manifest.webmanifest",
+  "/favicon.ico",
   "/favicon.png",
   "/icon-192.png",
   "/icon-512.png",

@@ -1,10 +1,40 @@
-import { defineConfig } from "vite";
+import { SEO_PAGES, applySeo } from "./seo/pages.mjs";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import fs from "node:fs";
 import { execSync } from "node:child_process";
 import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
+
+function seoPages(): Plugin {
+  const home = SEO_PAGES.find((page) => page.path === "/");
+  if (!home) throw new Error("seo/pages.mjs needs a \"/\" page");
+  let outDir = "";
+  return {
+    name: "qs-seo-pages",
+    configResolved(config) {
+      outDir = config.build.outDir;
+    },
+    transformIndexHtml: {
+      order: "pre",
+      handler: (html) => applySeo(html, home),
+    },
+    writeBundle() {
+      const indexFile = path.join(outDir, "index.html");
+      if (!fs.existsSync(indexFile)) return;
+      const html = fs.readFileSync(indexFile, "utf8");
+      for (const page of SEO_PAGES) {
+        if (page.path === "/") continue;
+        // Flat <route>.html (not <route>/index.html): a directory makes the static host
+        // 301 /login -> /login/, which then falls through to the SPA catch-all (home OG tags).
+        const file = path.join(outDir, page.path.replace(/^\/+/, "") + ".html");
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, applySeo(html, page));
+      }
+    },
+  };
+}
 
 const cameraDir = path.resolve(import.meta.dirname, "node_modules/@mediapipe/face_detection");
 const cameraAssets = fs.readdirSync(cameraDir).filter(name => /\.(js|data|wasm|binarypb|tflite)$/.test(name));
@@ -33,6 +63,7 @@ export default defineConfig({
     __QS_CLIENT_COMMIT__: JSON.stringify(clientCommit),
   },
   plugins: [
+    seoPages(),
     {
       name: "local-camera-assets",
       configureServer(server) {

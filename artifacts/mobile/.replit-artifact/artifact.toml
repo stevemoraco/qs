@@ -1,6 +1,6 @@
 kind = "mobile"
 previewPath = "/mobile/"
-title = "QuantumShield Mobile"
+title = "Quantum Group Chat Mobile"
 version = "1.0.0"
 id = "artifacts/mobile"
 router = "expo-domain"

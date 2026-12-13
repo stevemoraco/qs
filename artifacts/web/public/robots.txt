@@ -3,4 +3,4 @@ Allow: /
 Disallow: /app
 Disallow: /api/
 
-Sitemap: /sitemap.xml
+Sitemap: https://grp.chat/sitemap.xml

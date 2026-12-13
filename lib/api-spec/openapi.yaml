@@ -3,7 +3,7 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 2026.5.16-1108mdt
-  description: QuantumShield — Post-quantum encrypted chat API (ML-KEM-1024 + ML-DSA-87)
+  description: Quantum Group Chat — Post-quantum encrypted group chat API (ML-KEM-1024 + ML-DSA-87)
 servers:
   - url: /api
     description: Base API path

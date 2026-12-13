@@ -140,7 +140,7 @@ export default function LoginScreen() {
       return;
     }
     try {
-      await verifyDevice("Use linked QuantumShield device");
+      await verifyDevice("Use linked Quantum Group Chat device");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Device verification failed.");
       return;
@@ -168,7 +168,7 @@ export default function LoginScreen() {
     }
     try {
       setIsLinking(true);
-      await verifyDevice("Link QuantumShield device");
+      await verifyDevice("Link Quantum Group Chat device");
       const passcode = generateDevicePasscode();
       const url = Platform.OS === "web" ? "/api/auth/link-device" : `https://${process.env.EXPO_PUBLIC_DOMAIN}/api/auth/link-device`;
       const res = await fetch(url, {
@@ -211,7 +211,7 @@ export default function LoginScreen() {
           <View style={[s.iconBox, { backgroundColor: colors.primary }]}>
             <Feather name="shield" size={20} color={colors.background} />
           </View>
-          <Text style={[s.brand, { color: colors.foreground }]}>QUANTUMSHIELD</Text>
+          <Text style={[s.brand, { color: colors.foreground }]}>QUANTUM GROUP CHAT</Text>
         </View>
 
         <Text style={[s.title, { color: colors.foreground }]}>ACCESS TERMINAL</Text>
@@ -284,7 +284,7 @@ export default function LoginScreen() {
 
         <View style={[s.ethosCard, { borderColor: `${colors.primary}40`, backgroundColor: colors.card }]}> 
           <Text style={[s.ethosLabel, { color: colors.primary }]}>ETHOS</Text>
-          <Text style={[s.ethosText, { color: colors.mutedForeground }]}>What is the most secure ideal form of truly ephemeral digital communication? QuantumShield is a working experiment to answer that with software communities can audit, improve, and rely on.</Text>
+          <Text style={[s.ethosText, { color: colors.mutedForeground }]}>What is the most secure ideal form of truly ephemeral digital communication? Quantum Group Chat is a working experiment to answer that with software communities can audit, improve, and rely on.</Text>
           <TouchableOpacity
             onPress={() => Linking.openURL(GITHUB_URL)}
             style={[s.githubBtn, { borderColor: colors.border }]}

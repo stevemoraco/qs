@@ -1,12 +1,15 @@
 import { Router, type IRouter } from "express";
 import { versionAuditPayload } from "../lib/version-context";
 
+import { CANONICAL_PROD_ORIGIN } from "../lib/canonical-domain";
+
 const router: IRouter = Router();
 
 router.get("/version", (_req, res) => {
   const audit = versionAuditPayload();
   res.json({
     ...audit,
+    canonicalProdOrigin: CANONICAL_PROD_ORIGIN,
     runtime: {
       node: process.version,
       platform: process.platform,

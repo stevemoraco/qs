@@ -2,6 +2,7 @@ import express, { type ErrorRequestHandler, type Express } from "express";
 import cors from "cors";
 import pinoHttp from "pino-http";
 import router from "./routes";
+import { CANONICAL_PROD_ORIGIN } from "./lib/canonical-domain";
 import { logger } from "./lib/logger";
 import { recordErrorLog } from "./lib/error-log";
 
@@ -9,10 +10,11 @@ const app: Express = express();
 app.disable("etag");
 
 function allowedOrigins(): string[] {
-  return (process.env["CORS_ORIGINS"] ?? "")
+  const configured = (process.env["CORS_ORIGINS"] ?? "")
     .split(",")
     .map((origin) => origin.trim())
     .filter(Boolean);
+  return process.env.NODE_ENV === "production" ? [CANONICAL_PROD_ORIGIN, ...configured] : configured;
 }
 
 function normalizeOrigin(origin: string): string | null {

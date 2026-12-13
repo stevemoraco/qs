@@ -62,8 +62,8 @@ const checks: Check[] = [
   {
     name: "manifest is installable standalone PWA metadata",
     pass:
-      manifest.name === "QuantumShield" &&
-      manifest.short_name === "QuantumShield" &&
+      manifest.name === "Quantum Group Chat" &&
+      manifest.short_name === "GRP CHT" &&
       manifest.start_url === "/" &&
       manifest.scope === "/" &&
       manifest.display === "standalone",

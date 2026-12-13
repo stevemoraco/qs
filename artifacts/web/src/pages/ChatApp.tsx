@@ -381,7 +381,7 @@ function VersionAuditModal({ open, onClose }: { open: boolean; onClose: () => vo
         <div className="flex items-start justify-between gap-4 border-b border-border/50 p-4">
           <div>
             <div className="font-mono text-[10px] tracking-widest text-primary">VERSION / ATTESTATION</div>
-            <h2 className="mt-1 font-mono text-sm font-bold tracking-widest">QUANTUMSHIELD {audit?.displayVersion ?? VERSION_LABEL_FALLBACK}</h2>
+            <h2 className="mt-1 font-mono text-sm font-bold tracking-widest">QUANTUM GROUP CHAT {audit?.displayVersion ?? VERSION_LABEL_FALLBACK}</h2>
           </div>
           <button type="button" onClick={onClose} className="text-muted-foreground hover:text-foreground" data-testid="button-close-version-audit">
             <X className="w-4 h-4" />
@@ -3299,7 +3299,8 @@ export default function ChatApp() {
 
   const logout = usePostAuthLogout({
     mutation: {
-      onSuccess: () => {
+      onSettled: () => {
+        clearEphemeralSecrets();
         clearToken();
         setLocation("/");
       },
@@ -3356,7 +3357,7 @@ export default function ChatApp() {
 
     if ("Notification" in window && Notification.permission === "granted") {
       try {
-        new Notification("QuantumShield privacy shield activated", {
+        new Notification("Quantum Group Chat privacy shield activated", {
           body: "A capture-related browser event was detected. Message content was hidden.",
           tag: "quantumshield-capture-warning",
           silent: true,
@@ -3580,7 +3581,7 @@ export default function ChatApp() {
               <Shield className="w-3.5 h-3.5 text-primary-foreground" />
             </div>
             <div className="flex flex-col leading-none">
-              <span className="font-mono font-bold tracking-widest text-xs">QUANTUMSHIELD</span>
+              <span className="font-mono font-bold tracking-widest text-xs">QUANTUM GROUP CHAT</span>
               <VersionBadge label={versionLabel} onClick={() => setShowVersionAudit(true)} className="mt-1 text-left" tone={versionToneValue} />
             </div>
           </div>
@@ -3745,7 +3746,7 @@ export default function ChatApp() {
             <div className="w-16 h-16 bg-primary/10 border border-primary/20 flex items-center justify-center mb-6">
               <Shield className="w-8 h-8 text-primary" />
             </div>
-            <h2 className="font-mono font-bold text-xl tracking-tight mb-3">QuantumShield</h2>
+            <h2 className="font-mono font-bold text-xl tracking-tight mb-3">Quantum Group Chat</h2>
             <VersionBadge label={versionLabel} onClick={() => setShowVersionAudit(true)} className="mb-4" tone={versionToneValue} />
             <p className="font-mono text-sm text-muted-foreground max-w-sm mb-2">
               Select a channel or create a new encrypted conversation

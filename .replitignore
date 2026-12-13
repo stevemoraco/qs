@@ -3,3 +3,23 @@
 
 # No need to store the pnpm store twice.
 .local
+
+# Keep local tooling, test identities, private evidence and backups out of releases.
+.secrets/
+.replit-session.cookie
+.env
+.env.*
+**/.env
+**/.env.*
+.replit-tools/
+.fleet-tools/
+.agents/skills/
+docs/agent-bus/
+data-evidence/
+three-person-test*/
+p0-passkey-fix-backup/
+post-shout-1117.sh
+prod-check.html
+grp-live-*
+qs-grp.html
+scripts/replit-publish/

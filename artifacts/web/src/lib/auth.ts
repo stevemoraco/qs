@@ -357,7 +357,15 @@ function openKeyDb(): Promise<IDBDatabase | null> {
     req.onupgradeneeded = () => {
       req.result.createObjectStore(KEY_DB_STORE);
     };
-    req.onsuccess = () => resolve(req.result);
+    let blocked = false;
+    req.onblocked = () => {
+      blocked = true;
+      resolve(null);
+    };
+    req.onsuccess = () => {
+      if (blocked) req.result.close();
+      else resolve(req.result);
+    };
     req.onerror = () => resolve(null);
   });
 }
