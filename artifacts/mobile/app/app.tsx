@@ -11,18 +11,20 @@ import {
   ScrollView,
   Platform,
   AppState,
+  Switch,
   Linking,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Feather } from "@expo/vector-icons";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
-import { CameraView, useCameraPermissions } from "expo-camera";
 import { useQueryClient } from "@tanstack/react-query";
 import { useColors } from "@/hooks/useColors";
 import { useAuth } from "@/context/AuthContext";
 import {
   useGetAuthMe,
+  getGetAuthMeQueryKey,
+  useSetCameraGuardDefault,
   usePostAuthLogout,
   useGetRooms,
   getGetRoomsQueryKey,
@@ -138,6 +140,10 @@ async function verifyDevice(promptMessage: string): Promise<void> {
 }
 
 type Room = {
+  createdAt?: string;
+  blindNames?: boolean;
+  holdToReveal?: boolean;
+  guardMinutes?: number;
   id: string;
   name?: string | null;
   type: "direct" | "group";
@@ -179,6 +185,7 @@ type RecipientEncryptedKeyValue = string | string[];
 type RecipientEncryptedKeys = Record<string, RecipientEncryptedKeyValue>;
 
 function getRoomLabel(room: Room, myId?: string): string {
+  if (room.blindNames !== false) return "Private channel";
   if (room.name) return room.name;
   if (room.type === "direct" && room.members) {
     const other = room.members.find((m) => m.id !== myId);
@@ -214,51 +221,6 @@ function createSessionCodenameFactory(): CodenameFor {
     assigned.set(id, label);
     return label;
   };
-}
-
-function FrontCameraSentinel({
-  active,
-  onStatus,
-}: {
-  active: boolean;
-  onStatus: (status: "scanning" | "clear" | "unavailable", detail: string) => void;
-}) {
-  const [permission, requestPermission] = useCameraPermissions();
-
-  useEffect(() => {
-    let mounted = true;
-    onStatus("scanning", "REQUESTING LOCAL SCAN");
-    requestPermission()
-      .then((result) => {
-        if (!mounted) return;
-        onStatus(result.granted ? "scanning" : "unavailable", result.granted ? "STARTING ON-DEVICE SCAN" : "CAMERA DENIED");
-      })
-      .catch(() => {
-        if (mounted) onStatus("unavailable", "CAMERA PERMISSION ERROR");
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [onStatus, requestPermission]);
-
-  useEffect(() => {
-    if (!permission) return;
-    if (!permission.granted) onStatus("unavailable", "CAMERA DENIED");
-  }, [onStatus, permission]);
-
-  if (!permission?.granted) return null;
-
-  return (
-    <CameraView
-      style={styles.hiddenCamera}
-      facing="front"
-      active={active}
-      mode="video"
-      mute
-      onCameraReady={() => onStatus("clear", "ON-DEVICE")}
-      onMountError={() => onStatus("unavailable", "CAMERA MOUNT ERROR")}
-    />
-  );
 }
 
 function formatTime(iso: string): string {
@@ -455,7 +417,7 @@ async function encryptMsg(text: string): Promise<{ ciphertext: string; nonce: st
 
 async function decryptMsg(ciphertext: string, nonce: string, key: Uint8Array): Promise<string> {
   const pt = gcm(key, b64ToBytes(nonce)).decrypt(b64ToBytes(ciphertext));
-  return new TextDecoder().decode(pt);
+  try { return new TextDecoder().decode(pt); } finally { pt.fill(0); }
 }
 
 function encodeWrappedKeys(values: string[]): RecipientEncryptedKeyValue | null {
@@ -1003,6 +965,14 @@ function ChatView({
   };
 
   const revealMessage = async (msg: Message) => {
+    // A running Expo preview cannot attest to a clean viewer check.
+    const minutes = room.guardMinutes ?? 0;
+    const end = Date.parse(room.createdAt ?? "") + minutes * 60000;
+    if (minutes !== 0 && !(Number.isInteger(minutes) && minutes > 0 && end <= Date.now())) {
+      hideRevealedMessage();
+      setRevealError({ id: msg.id, text: "Camera guard requires the browser. Open this room there to reveal." });
+      return;
+    }
     const revealToken = ++revealTokenRef.current;
     setRevealError((current) => (current?.id === msg.id ? null : current));
     if (isMessageExpired(msg)) {
@@ -1073,6 +1043,7 @@ function ChatView({
   };
 
   const hideRevealedMessage = () => {
+    clearVolatileMessageSecrets();
     revealTokenRef.current += 1;
     setHeldPlaintext(null);
   };
@@ -1138,7 +1109,7 @@ function ChatView({
               colors={colors}
               plaintext={plaintext}
               error={error}
-              senderLabel={codenameForUser(item.senderId)}
+              senderLabel={room.blindNames === false && item.senderUsername ? item.senderUsername : codenameForUser(item.senderId)}
               decayActive={room.decayMode === EXPERIMENTAL_DECAY_MODE}
               fuzzLabel={item.senderId === myId && item.localFuzzing ? latestFuzzDeliveryLabel(item.createdAt, room.deliveryFuzzSeconds) : null}
               onRevealStart={() => revealMessage(item as Message)}
@@ -1181,7 +1152,8 @@ function ChatView({
   );
 }
 
-function NewRoomModal({ visible, onClose, myId, colors, codenameForUser }: {
+function NewRoomModal({ cameraDefault, visible, onClose, myId, colors, codenameForUser }: {
+  cameraDefault: boolean;
   visible: boolean;
   onClose: () => void;
   myId: string;
@@ -1189,7 +1161,12 @@ function NewRoomModal({ visible, onClose, myId, colors, codenameForUser }: {
   codenameForUser: CodenameFor;
 }) {
   const qc = useQueryClient();
-  const [name, setName] = useState("");
+  const [blindNames, setBlind] = useState(true);
+  const [holdToReveal, setHold] = useState(true);
+  const [guard, setGuard] = useState(cameraDefault ? -1 : 0);
+  const [duration, setDuration] = useState("15");
+  const guardMinutes = guard === 1 ? Number(duration) : guard;
+  const invalidDuration = guard === 1 && (!Number.isInteger(guardMinutes) || guardMinutes < 1 || guardMinutes > 10080);
   const [type, setType] = useState<"direct" | "group">("direct");
   const [ttl, setTtl] = useState<number | null>(300);
   const [ttlMode, setTtlMode] = useState<"after_view" | "after_send">("after_view");
@@ -1215,7 +1192,7 @@ function NewRoomModal({ visible, onClose, myId, colors, codenameForUser }: {
       onSuccess: () => {
         qc.invalidateQueries({ queryKey: getGetRoomsQueryKey() });
         onClose();
-        setName(""); setSearch(""); setSelected([]); setTtl(300); setTtlMode("after_view"); setDeliveryFuzzSeconds(DEFAULT_DELIVERY_FUZZ_SECONDS); setDecayMode("standard");
+        setSearch(""); setSelected([]); setTtl(300); setTtlMode("after_view"); setDeliveryFuzzSeconds(DEFAULT_DELIVERY_FUZZ_SECONDS); setDecayMode("standard");
       },
     },
   });
@@ -1237,8 +1214,28 @@ function NewRoomModal({ visible, onClose, myId, colors, codenameForUser }: {
         </View>
 
         <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
-          <Text style={[styles.label, { color: colors.mutedForeground }]}>CHANNEL NAME</Text>
-          <TextInput style={[styles.input, { backgroundColor: colors.card, borderColor: colors.border, color: colors.foreground }]} value={name} onChangeText={setName} placeholder="Optional name..." placeholderTextColor={colors.mutedForeground} testID="input-room-name" />
+          {[
+            { label: "Expiry and degradation", on: ttl !== null, change: (on: boolean) => setTtl(on ? 300 : null) },
+            { label: "Blind member names", on: blindNames, change: setBlind },
+            { label: "RAM-only hold to reveal", on: holdToReveal, change: setHold },
+          ].map(item => (
+            <View key={item.label} style={styles.typeRow}>
+              <Text style={{ flex: 1, color: colors.foreground }}>{item.label}</Text>
+              <Switch accessibilityLabel={item.label} value={item.on} onValueChange={item.change} />
+            </View>
+          ))}
+          <Text style={[styles.label, { color: colors.mutedForeground }]}>FRONT CAMERA GUARD</Text>
+          <View style={styles.typeRow}>
+            {[{v:0,label:"Off"}, {v:1,label:"Timed"}, {v:-1,label:"Forever"}].map(o => (
+              <TouchableOpacity key={o.v} onPress={() => setGuard(o.v)} style={[styles.typeBtn, {borderColor: guard === o.v ? colors.primary : colors.border}]}>
+                <Text style={{color:guard === o.v ? colors.primary : colors.foreground}}>{o.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          {guard === 1 && <TextInput accessibilityLabel="Minutes from creation" keyboardType="number-pad"
+            value={duration} onChangeText={setDuration} style={[styles.input, {color: colors.foreground}]} />}
+          {guard !== 0 && <Text style={{color:colors.mutedForeground}}>Guarded messages require the web client. Timed protection lasts 1–10,080 minutes from creation.</Text>}
+          {!holdToReveal && <Text style={{color:colors.mutedForeground}}>Browser hover is enabled. Touch still requires contact.</Text>}
 
           <Text style={[styles.label, { color: colors.mutedForeground, marginTop: 16 }]}>TYPE</Text>
           <View style={styles.typeRow}>
@@ -1309,7 +1306,7 @@ function NewRoomModal({ visible, onClose, myId, colors, codenameForUser }: {
           </View>
 
           {results.filter((u) => u.id !== myId).map((u) => {
-            const label = codenameForUser(u.id);
+            const label = blindNames ? codenameForUser(u.id) : (u.displayName ?? u.username);
             return (
               <TouchableOpacity key={u.id} onPress={() => setSelected((s) => s.includes(u.id) ? s.filter((x) => x !== u.id) : [...s, u.id])} style={[styles.userRow, selected.includes(u.id) && { backgroundColor: `${colors.primary}15` }]} testID={`button-user-${u.id}`}>
                 <View style={[styles.avatarSm, { backgroundColor: u.avatarColor ?? colors.primary }]}> 
@@ -1321,7 +1318,7 @@ function NewRoomModal({ visible, onClose, myId, colors, codenameForUser }: {
             );
           })}
 
-          <TouchableOpacity style={[styles.createBtn, { backgroundColor: colors.primary }, createRoom.isPending && { opacity: 0.5 }]} onPress={() => createRoom.mutate({ data: { name: name || null, type, memberIds: selected, ttlSeconds: ttl, ttlMode, deliveryFuzzSeconds, decayMode } })} disabled={createRoom.isPending} testID="button-create-room">
+          <TouchableOpacity style={[styles.createBtn, { backgroundColor: colors.primary }, createRoom.isPending && { opacity: 0.5 }]} onPress={() => createRoom.mutate({ data: { name: null, type, memberIds: selected, ttlSeconds: ttl, ttlMode, deliveryFuzzSeconds, decayMode: ttl === null ? "standard" : decayMode, blindNames, holdToReveal, guardMinutes } })} disabled={createRoom.isPending || invalidDuration} testID="button-create-room">
             {createRoom.isPending ? <ActivityIndicator color={colors.background} size="small" /> : <Text style={[styles.createBtnText, { color: colors.background }]}>CREATE ENCRYPTED CHANNEL</Text>}
           </TouchableOpacity>
         </ScrollView>
@@ -1410,7 +1407,7 @@ function formatSessionTime(value: string): string {
 function ProfileModal({ visible, onClose, me, colors, codename, token }: {
   visible: boolean;
   onClose: () => void;
-  me: { id: string; username: string; displayName?: string | null; avatarColor?: string | null };
+  me: { cameraGuardDefault?: boolean; id: string; username: string; displayName?: string | null; avatarColor?: string | null };
   colors: ReturnType<typeof useColors>;
   codename: string;
   token: string | null;
@@ -1418,6 +1415,9 @@ function ProfileModal({ visible, onClose, me, colors, codename, token }: {
   const qc = useQueryClient();
   const { getDevicePasscode, getLastHandle, setAuthHandle, setDevicePasscode, setToken } = useAuth();
   const [revealed, setRevealed] = useState(false);
+  const preference = useSetCameraGuardDefault({
+    mutation: { onSuccess: async () => { await qc.invalidateQueries({ queryKey: getGetAuthMeQueryKey() }); } },
+  });
   const [deviceSessions, setDeviceSessions] = useState<DeviceSession[] | null>(null);
   const [newCode, setNewCode] = useState("");
   const [newKind, setNewKind] = useState<"alias" | "invite">("alias");
@@ -1596,6 +1596,12 @@ function ProfileModal({ visible, onClose, me, colors, codename, token }: {
         </View>
 
         <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
+          <View style={styles.typeRow}>
+            <Text style={{ flex: 1, color: colors.foreground }}>Default camera guard to On forever for new chats</Text>
+            <Switch accessibilityLabel="Default camera guard" disabled={preference.isPending}
+              value={me.cameraGuardDefault === true} onValueChange={enabled => preference.mutate({ data: { enabled } })} />
+          </View>
+          {preference.isError && <Text style={{color: colors.destructive}}>Could not save the account preference.</Text>}
           <TouchableOpacity
             delayLongPress={120}
             onPressIn={() => setRevealed(true)}
@@ -1808,9 +1814,6 @@ export default function AppScreen() {
   const [isUnlockingPrivacy, setIsUnlockingPrivacy] = useState(false);
   const privacyAutoUnlockAttemptedRef = useRef(false);
   const [securityEpoch, setSecurityEpoch] = useState(0);
-  const [cameraStatus, setCameraStatus] = useState<"scanning" | "clear" | "unavailable">("scanning");
-  const [cameraDetail, setCameraDetail] = useState("REQUESTING LOCAL SCAN");
-  const [cameraInfoOpen, setCameraInfoOpen] = useState(false);
 
   const { data: me } = useGetAuthMe();
   const { data: rooms = [] } = useGetRooms({ query: { queryKey: getGetRoomsQueryKey(), refetchInterval: () => randomRefetchInterval(28000, 97000) } });
@@ -1829,7 +1832,6 @@ export default function AppScreen() {
   const activeRoom = rooms.find((r) => r.id === activeRoomId) as Room | undefined;
   const codenameForUser = useCallback((id: string) => codenameFor(`user:${id}`), [codenameFor]);
   const codenameForRoom = useCallback((id: string) => codenameFor(`room:${id}`), [codenameFor]);
-  const updateCameraStatus = useCallback((status: "scanning" | "clear" | "unavailable", detail: string) => { setCameraStatus(status); setCameraDetail(detail); }, []);
   const lockPrivacy = useCallback((reason: string) => {
     clearVolatileMessageSecrets();
     setRevealedNameId(null);
@@ -1894,36 +1896,10 @@ export default function AppScreen() {
     return () => clearTimeout(id);
   }, [privacyLock.active, privacyLock.reason, appActive, isUnlockingPrivacy]);
 
-  const topPad = Platform.OS === "web" ? 67 : 0;
-  const cameraColor = cameraStatus === "clear" ? colors.primary : colors.mutedForeground;
+  const topPad = Platform.OS === "web" ? 67 : insets.top;
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}> 
-      <FrontCameraSentinel active={appActive} onStatus={updateCameraStatus} />
-      <TouchableOpacity
-        activeOpacity={0.85}
-        onPress={() => setCameraInfoOpen(true)}
-        style={[styles.cameraStatus, { borderBottomColor: colors.border, paddingTop: (Platform.OS === "web" ? 6 : insets.top + 6) }]}
-        testID="camera-status"
-      >
-        <View style={[styles.cameraDot, { backgroundColor: cameraColor }]} />
-        <Text style={[styles.cameraStatusText, { color: cameraColor }]}>{cameraStatus === "clear" ? "PRIVACY ENSURED" : cameraStatus === "scanning" ? "STARTING PRIVACY SCAN" : "PRIVACY SCAN OFFLINE"} / {cameraDetail}</Text>
-      </TouchableOpacity>
-      <Modal visible={cameraInfoOpen} transparent animationType="fade" onRequestClose={() => setCameraInfoOpen(false)}>
-        <View style={styles.confirmOverlay}>
-          <View style={[styles.confirmBox, { backgroundColor: colors.card, borderColor: colors.primary }]}>
-            <Text style={[styles.confirmTitle, { color: colors.primary }]}>WHY THE CAMERA IS ON</Text>
-            <Text style={[styles.confirmText, { color: colors.mutedForeground }]}>
-              QuantumShield uses your front camera locally to help detect nearby recording devices pointed at the screen. Frames stay on this device for privacy-shield decisions and are not uploaded or attached to messages.
-            </Text>
-            <View style={styles.confirmActions}>
-              <TouchableOpacity onPress={() => setCameraInfoOpen(false)} style={[styles.confirmBtn, { backgroundColor: colors.primary, borderColor: colors.primary }]}>
-                <Text style={[styles.confirmBtnText, { color: colors.background }]}>OK</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
       {privacyLock.active && (
         <View style={[styles.privacyLock, { backgroundColor: colors.background }]} testID="privacy-lock">
           <Feather name="shield" size={44} color={colors.primary} />
@@ -1985,7 +1961,7 @@ export default function AppScreen() {
         <ChatView room={activeRoom} myId={me.id} colors={colors} topPad={topPad} codenameForUser={codenameForUser} roomCodename={codenameForRoom(activeRoom.id)} securityEpoch={securityEpoch} onBack={() => { setShowRooms(true); setActiveRoomId(null); }} />
       ) : null}
 
-      {me && <NewRoomModal visible={showNewRoom} onClose={() => setShowNewRoom(false)} myId={me.id} colors={colors} codenameForUser={codenameForUser} />}
+      {me && showNewRoom && <NewRoomModal cameraDefault={me.cameraGuardDefault === true} visible={showNewRoom} onClose={() => setShowNewRoom(false)} myId={me.id} colors={colors} codenameForUser={codenameForUser} />}
       {me && <ProfileModal visible={showProfile} onClose={() => setShowProfile(false)} me={me} colors={colors} codename={codenameForUser(me.id)} token={token} />}
     </View>
   );
@@ -1993,7 +1969,6 @@ export default function AppScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  hiddenCamera: { position: "absolute", width: 1, height: 1, left: -1000, top: -1000, opacity: 0.01 },
   sidebar: { flex: 1, borderRightWidth: 1 },
   sidebarTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingBottom: 12, borderBottomWidth: 1 },
   brandRow: { flexDirection: "row", alignItems: "center", gap: 8 },
@@ -2025,9 +2000,6 @@ const styles = StyleSheet.create({
   cipherText: { fontFamily: "Inter_500Medium", fontSize: 9, letterSpacing: 0.5 },
   screenshotAlert: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 8 },
   screenshotAlertText: { fontFamily: "Inter_600SemiBold", fontSize: 10, letterSpacing: 1.5, color: "#fff" },
-  cameraStatus: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 6, borderBottomWidth: 1 },
-  cameraDot: { width: 6, height: 6, borderRadius: 3 },
-  cameraStatusText: { fontFamily: "Inter_500Medium", fontSize: 9, letterSpacing: 2 },
   memberBadge: { flexDirection: "row", alignItems: "center", gap: 4 },
   memberCount: { fontFamily: "Inter_400Regular", fontSize: 12 },
   bubbleRow: { marginBottom: 8, alignItems: "flex-start" },
