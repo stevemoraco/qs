@@ -74,6 +74,7 @@ export function pool(workerData, size = 2) {
 
 export function productionV2(db, requireAuth) {
   let ready, active;
+  let retryAt = 0;
   async function setup() {
     const wasm = readFileSync(
       new URL(
@@ -114,10 +115,16 @@ export function productionV2(db, requireAuth) {
   return async (req, res, next) => {
     try {
       if (!active || Date.now() >= active.refreshAt) {
+        // Bound repeated expensive failures before the router rate limiter exists.
+        check(Date.now() >= retryAt);
         ready ??= setup()
           .then((nextService) => {
             active?.run.close();
             active = nextService;
+          })
+          .catch(() => {
+            retryAt = Date.now() + 30000;
+            throw Error("Authentication failed");
           })
           .finally(() => {
             ready = undefined;
