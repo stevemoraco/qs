@@ -28,11 +28,11 @@ export const SEO_PAGES = [
   {
     path: "/login",
     slug: "login",
-    title: "Sign in with your device phrase | Quantum Group Chat",
-    description: "Use your original browser, handle and device phrase to sign in to Quantum Group Chat.",
+    title: "Sign in with your username | Quantum Group Chat",
+    description: "Enter your username and follow the device prompt to sign in to Quantum Group Chat.",
     og: {
       eyebrow: "DEVICE SIGN-IN",
-      lines: ["Your browser.", "Your handle.", "Your device phrase."],
+      lines: ["Your username.", "Your device.", "Your keys."],
       accent: [2],
       sub: "Your browser signs a fresh challenge for each sign-in.",
       art: "shield",

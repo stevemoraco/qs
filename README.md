@@ -16,9 +16,9 @@ The privacy features this project combines:
 | Decay | Timed key expiry | TTL message keys are purged locally after expiry, and the API wipes expired wrapped key envelopes while retaining ciphertext. Without a usable key path, the message becomes unrecoverable noise. |
 | Shield | Blur and tab awareness | Secure content is covered or blurred when the web app loses focus, the tab is hidden, printing starts, or the mobile app backgrounds. |
 | Screen | Screenshot and print friction | The web client reacts to PrintScreen and print lifecycle events. Expo requests platform screen-capture prevention and warns on screenshot events where supported. |
-| Key | Device-local identity keys | Post-quantum identity keys are generated locally during account creation. Private keys are not uploaded to the API. |
+| Key | Device-local identity keys | Post-quantum identity keys are generated locally during account creation. The v2 client can store an encrypted backup on the server. |
 | Code | Rollable handles and invite codes | Users claim a globally unique handle and can mint invite codes with visibility scopes, use limits, allow lists, expirations, and roll/disable controls. |
-| Login | Browser-bound device phrase | A separate ML-DSA-87 key signs a single-use challenge. |
+| Login | Browser passkey | In v2, the local PRF unlocks a vault for a seven-primitive sign-in. |
 | Session | Rotating device sessions | Each successful login issues a fresh bearer session, and logout deletes only that session. Handles can be disabled or rolled without reusing old names. |
 
 ## Start Here
@@ -44,9 +44,9 @@ All clients talk to the same API and use the same account system. Messages are e
 
 Browser accounts and native device links use separate authentication paths.
 
-- Use a long, unique device phrase in the browser where you created the handle.
-- Use the same handle as your primary alias, then roll or disable it if it should stop working for login/discovery.
-- Keep the original browser profile. Losing its local salt or your phrase can lock you out.
+- When [QS-AUTH-v2](lib/auth-v2/README.md) is enabled, enter your username and follow the passkey prompt. Your provider must support PRF.
+- Keep your original browser and signed-in session until you have enrolled and verified another device. An existing account needs a recent session and its original message keys to enroll.
+- The vault uses the enrollment handle. Changing a discovery alias does not migrate a vault.
 - Use invite codes to link trusted devices or control who can discover and join you.
 
 ## PWA Install
@@ -56,14 +56,14 @@ Chrome or Edge on desktop:
 1. Open [grp.chat](https://grp.chat).
 2. Use the install icon in the address bar, or open the browser menu and choose `Install app`.
 3. Launch QuantumShield from the installed app window.
-4. Choose a handle and a strong device phrase. Keep this browser profile.
+4. Choose a username and follow the device prompt.
 
 Chrome on Android:
 
 1. Open [grp.chat](https://grp.chat).
 2. Open the browser menu and choose `Install app` or `Add to Home screen`.
 3. Open QuantumShield from the home screen.
-4. Register with your device phrase.
+4. Choose a username and follow the device prompt.
 
 Safari on iPhone or iPad:
 
