@@ -6,7 +6,7 @@ import { getDsaPublicKey, getKemPublicKey, isAuthenticated, vaultReloaded } from
 import Landing from "@/pages/Landing";
 import Subscription from "@/pages/Subscription";
 import Enroll from "@/pages/Enroll";
-import Login, { LegacyLogin } from "@/pages/Login";
+import Login from "@/pages/Login";
 import Register from "@/pages/Register";
 import ChatApp from "@/pages/ChatApp";
 import NotFound from "@/pages/not-found";
@@ -38,7 +38,7 @@ function Router() {
       <Route path="/checkout">{() => <Subscription />}</Route>
       <Route path="/terms">{() => <Subscription terms />}</Route>
       <Route path="/enroll" component={Enroll} />
-      <Route path="/login/legacy" component={LegacyLogin} />
+      <Route path="/login/legacy">{() => <Redirect to="/login" />}</Route>
       <Route path="/login" component={Login} />
       <Route path="/register" component={Register} />
       <Route path="/app">

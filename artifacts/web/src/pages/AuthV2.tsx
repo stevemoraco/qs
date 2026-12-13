@@ -93,11 +93,6 @@ export default function AuthV2({ action }: { action: Action }) {
         >
           {action === "login" ? "Create an account" : "Sign in"}
         </Link>
-        {action === "login" && (
-          <Link className="block text-primary text-sm" href="/login/legacy">
-            Legacy account? Sign in to upgrade
-          </Link>
-        )}
       </form>
     </main>
   );

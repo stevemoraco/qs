@@ -1,5 +1,5 @@
 /* Quantum Group Chat Service Worker */
-const CACHE_NAME = "quantumshield-v8";
+const CACHE_NAME = "quantumshield-v9";
 const MODEL_CACHE_NAME = "quantumshield-models-v1";
 const MODEL_HOSTS = ["huggingface.co", "storage.googleapis.com", "tfhub.dev"];
 const MODEL_HOST_SUFFIXES = [".huggingface.co", ".hf.co", ".xethub.hf.co"];

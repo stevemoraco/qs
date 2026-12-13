@@ -246,6 +246,7 @@ try {
     if (
       path === "/checkout" ||
       path === "/register" ||
+      path === "/login/legacy" ||
       path === "/login" ||
       path === "/enroll"
     )
@@ -363,7 +364,18 @@ try {
     await page
       .locator("input[name=handle]")
       .fill(action === "enroll" ? "existing" : "fixture");
-    assert.equal(await page.locator("input[type=password]").count(), 0);
+    assert.equal(
+      await page
+        .locator(
+          "input[type=password], input[name=phrase], a[href='/login/legacy']",
+        )
+        .count(),
+      0,
+    );
+    assert.doesNotMatch(
+      await page.locator("body").innerText(),
+      /device phrase|seed phrase/i,
+    );
     await page.locator("form button").click();
     if (action === "register") {
       const unlock = page.getByRole("button", {
@@ -585,14 +597,18 @@ try {
       },
     },
   );
-  await page.goto(origin + "/login");
-  await page.getByText("Legacy account? Sign in to upgrade").click();
-  await page.locator("input[name=handle]").fill("existing");
-  await page
-    .locator("input[name=phrase]")
-    .fill("synthetic long phrase for tests");
-  await page.locator("form button").click();
-  await page.waitForURL(origin + "/enroll");
+  await page.goto(origin + "/login/legacy");
+  await page.waitForURL(origin + "/login");
+  await page.locator("input[name=handle]").waitFor();
+  assert.equal(
+    await page.locator("input[type=password], input[name=phrase]").count(),
+    0,
+  );
+  // Only an already authenticated v1 session can migrate its local keys.
+  await page.evaluate(
+    (token) => sessionStorage.setItem("qs_token", token),
+    owner,
+  );
   assert(await run("enroll"));
   await db.query(
     "INSERT INTO auth_v2_policy(account,floor,generation) VALUES($1,2,1)",
@@ -618,7 +634,9 @@ try {
     ).rows[0].n,
     1,
   );
-  console.log("PASS legacy login, upgrade and post-policy generation 2");
+  console.log(
+    "PASS legacy redirect, signed-in upgrade and post-policy generation 2",
+  );
   const expired = random(32),
     live = random(32);
   for (const id of [expired, live]) {
