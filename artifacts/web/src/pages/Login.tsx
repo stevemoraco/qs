@@ -8,7 +8,6 @@ import {
   linkDeviceWithInvite,
   markFreshLoginVerified,
   setAuthHandle,
-  setDevicePasscode,
   setLastHandle,
   setToken,
   storeKeyPair,
@@ -55,7 +54,7 @@ async function createAndUploadMessageKeyBundle(token: string): Promise<void> {
 }
 
 const LOGIN_PRIVACY_FEATURES = [
-  { icon: Camera, label: "Front-camera detection for nearby recording devices" },
+  { icon: Camera, label: "Optional checks for extra faces, reflections and flashes" },
   { icon: MousePointerClick, label: "Messages decrypt only while held, one at a time" },
   { icon: UserX, label: "Usernames and rooms stay codenamed until reveal" },
   { icon: TimerOff, label: "TTL keys and wrapped key envelopes expire into noise" },
@@ -115,7 +114,6 @@ export default function Login() {
       const data = await linkDeviceWithInvite(code, passcode);
       setToken(data.token);
       setAuthHandle(data.authHandle);
-      setDevicePasscode(passcode);
       await createAndUploadMessageKeyBundle(data.token);
       setLocation("/app", { replace: true });
     } catch (err: unknown) {

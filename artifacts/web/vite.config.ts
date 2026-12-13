@@ -6,6 +6,9 @@ import fs from "node:fs";
 import { execSync } from "node:child_process";
 import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
 
+const cameraDir = path.resolve(import.meta.dirname, "node_modules/@mediapipe/face_detection");
+const cameraAssets = fs.readdirSync(cameraDir).filter(name => /\.(js|data|wasm|binarypb|tflite)$/.test(name));
+
 const rawPort = process.env.PORT ?? "5173";
 
 const port = Number(rawPort);
@@ -32,12 +35,18 @@ export default defineConfig({
   plugins: [
     {
       name: "local-camera-assets",
+      configureServer(server) {
+        server.middlewares.use("/guard", (req, res, next) => {
+          const name = req.url?.slice(1);
+          if (!name || !cameraAssets.includes(name)) return next();
+          res.setHeader("Content-Type", name.endsWith(".js") ? "text/javascript"
+            : name.endsWith(".wasm") ? "application/wasm" : "application/octet-stream");
+          res.end(fs.readFileSync(path.join(cameraDir, name)));
+        });
+      },
       generateBundle() {
-        const dir = path.resolve(import.meta.dirname, "node_modules/@mediapipe/face_detection");
-        for (const file of fs.readdirSync(dir)) {
-          if (/\.(js|data|wasm|binarypb|tflite)$/.test(file)) {
-            this.emitFile({ type: "asset", fileName: "guard/" + file, source: fs.readFileSync(path.join(dir, file)) });
-          }
+        for (const file of cameraAssets) {
+          this.emitFile({ type: "asset", fileName: "guard/" + file, source: fs.readFileSync(path.join(cameraDir, file)) });
         }
       },
     },

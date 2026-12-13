@@ -48,7 +48,7 @@ import {
   ApiError,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { clearEphemeralSecrets, clearToken, getDsaPublicKey, getDsaPublicKeysAsync, getKemSecretKeysAsync, getLastHandle, getLocalKeyPairAsync, getToken, getUnsealedHandleLabels, hashIdentityCode, authenticateDevice, rememberAssociatedHandle, rememberUnsealedHandle, setAuthHandle, setLastHandle, setToken, storeKeyPair } from "@/lib/auth";
+import { clearEphemeralSecrets, clearToken, getDsaPublicKey, getDsaPublicKeysAsync, getKemSecretKeysAsync, getLastHandle, getLocalKeyPairAsync, getToken, getUnsealedHandleLabels, hashIdentityCode, authenticateDevice, rememberUnsealedHandle, setAuthHandle, setLastHandle, setToken, storeKeyPair } from "@/lib/auth";
 import { clearBytes, decryptMessage, encryptMessage, importMessageKey, CIPHER_SUITE } from "@/lib/crypto";
 import { RevealSurface } from "@/lib/reveal";
 import { guardDeadline, startGuard, freshnessMs } from "@/lib/on-device-vision";
@@ -665,7 +665,7 @@ const MAX_WRAPPED_KEYS_PER_RECIPIENT = 16;
 async function wrapMessageKeyForUserDevices(userId: string, rawMessageKey: Uint8Array): Promise<RecipientEncryptedKeyValue | null> {
   const bundles = await getTrustedKeyBundles(userId);
   if (bundles.length > MAX_WRAPPED_KEYS_PER_RECIPIENT) {
-    console.warn(`Recipient ${userId} has ${bundles.length} trusted devices; encrypting for the ${MAX_WRAPPED_KEYS_PER_RECIPIENT} most recent only.`);
+    console.warn(`Recipient device count exceeds the limit, encrypting for the ${MAX_WRAPPED_KEYS_PER_RECIPIENT} most recent only.`);
   }
   const cappedBundles = bundles.slice(0, MAX_WRAPPED_KEYS_PER_RECIPIENT);
   const wrapped = await Promise.all(
@@ -1824,7 +1824,6 @@ function ProfilePanel({
   const submitCode = async (e: React.FormEvent) => {
     e.preventDefault();
     const normalized = normalizeCodeInput(newCode);
-    if (newKind === "alias" && normalized) rememberAssociatedHandle(normalized);
     createCode.mutate({
       data: {
         code: newKind === "alias" && normalized ? await hashIdentityCode(normalized) : normalized || null,
@@ -3137,7 +3136,7 @@ export default function ChatApp() {
             const ageMs = Date.now() - new Date(entry.createdAt).getTime();
             const ORPHAN_GRACE_MS = 5 * 60 * 1000;
             if (ageMs > ORPHAN_GRACE_MS) {
-              console.warn(`Discarding queued message ${entry.id} (${Math.round(ageMs / 1000)}s old): no local signing key can verify it on this device.`);
+              console.warn(`A queued message could not be verified locally.`);
               await deleteOutboxEntry(entry.id);
               window.dispatchEvent(new Event("qs-offline-outbox-changed"));
               if (!cancelled) setOutboxCount((await getOutboxEntries()).length);
@@ -3165,7 +3164,7 @@ export default function ChatApp() {
             await deleteOutboxEntry(entry.id);
             window.dispatchEvent(new Event("qs-offline-outbox-changed"));
           }
-          console.warn("Queued message flush failed", err);
+          console.warn("Queued message flush failed");
           if (!cancelled) setOutboxCount((await getOutboxEntries()).length);
           continue;
         }

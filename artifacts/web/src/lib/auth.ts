@@ -6,14 +6,11 @@ const AUTH_HANDLE_COOKIE = "qs_auth_handle";
 const LAST_HANDLE_COOKIE = "qs_last_handle";
 const DEVICE_PASSCODE_KEY = "qs_device_passcode";
 const FRESH_LOGIN_VERIFIED_UNTIL_KEY = "qs_fresh_login_verified_until";
-const ASSOCIATED_HANDLES_KEY = "qs_associated_handles";
-const UNSEALED_HANDLE_LABELS_KEY = "qs_unsealed_handle_labels";
 const KEM_SK_KEY = "qs_kem_sk";
 const DSA_SK_KEY = "qs_dsa_sk";
 const KEM_PK_KEY = "qs_kem_pk";
 const DSA_PK_KEY = "qs_dsa_pk";
 const HISTORICAL_KEYRING_KEY = "qs_historical_keyring_v1";
-const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 400;
 const KEY_DB_NAME = "quantumshield-keyring";
 const KEY_DB_STORE = "keys";
 const KEY_DB_VERSION = 1;
@@ -98,12 +95,6 @@ function getCookie(name: string): string | null {
   return value ? decodeURIComponent(value) : null;
 }
 
-function setCookie(name: string, value: string): void {
-  if (typeof document === "undefined") return;
-  const secure = window.location.protocol === "https:" ? "; Secure" : "";
-  document.cookie = `${name}=${encodeURIComponent(value)}; Max-Age=${COOKIE_MAX_AGE_SECONDS}; Path=/; SameSite=Lax${secure}`;
-}
-
 function clearCookie(name: string): void {
   if (typeof document === "undefined") return;
   const secure = window.location.protocol === "https:" ? "; Secure" : "";
@@ -142,7 +133,7 @@ function setPersistentValue(key: string, cookieName: string, value: string): voi
     clearCookie(cookieName);
   } else {
     localStorage.setItem(key, value);
-    setCookie(cookieName, value);
+    clearCookie(cookieName);
   }
 }
 
@@ -168,76 +159,25 @@ export function setAuthHandle(authHandle: string): void {
   setPersistentValue(AUTH_HANDLE_KEY, AUTH_HANDLE_COOKIE, authHandle);
 }
 
-export function getLastHandle(): string | null {
-  const handle = getPersistentValue(LAST_HANDLE_KEY, LAST_HANDLE_COOKIE);
-  if (handle && /^[a-f0-9]{64}$/.test(handle)) {
-    clearPersistentValue(LAST_HANDLE_KEY, LAST_HANDLE_COOKIE);
-    return null;
-  }
-  return handle;
-}
+// Readable labels must never ride along in HTTP cookies. The sign-in page
+// asks again after a reload. Existing profile data is not a login credential.
+let lastHandle: string | null = null;
+const localLabels = new Map<string, string>();
+if (typeof document !== "undefined") clearCookie(LAST_HANDLE_COOKIE);
+
+export function getLastHandle(): string | null { return lastHandle; }
 
 export function setLastHandle(handle: string): void {
-  const normalized = normalizeIdentityHandle(handle);
-  setPersistentValue(LAST_HANDLE_KEY, LAST_HANDLE_COOKIE, normalized);
-  rememberAssociatedHandle(normalized);
-}
-
-export function rememberAssociatedHandle(handle: string): void {
-  const normalized = normalizeIdentityHandle(handle);
-  if (!normalized || /^[a-f0-9]{64}$/.test(normalized)) return;
-  const handles = new Set(getAssociatedHandles());
-  handles.add(normalized);
-  localStorage.setItem(ASSOCIATED_HANDLES_KEY, JSON.stringify([...handles].sort((a, b) => a.length - b.length || a.localeCompare(b))));
-}
-
-export function getAssociatedHandles(): string[] {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(ASSOCIATED_HANDLES_KEY) ?? "[]");
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((value): value is string => typeof value === "string")
-      .map(normalizeIdentityHandle)
-      .filter((value) => value && !/^[a-f0-9]{64}$/.test(value));
-  } catch {
-    return [];
-  }
+  lastHandle = normalizeIdentityHandle(handle);
 }
 
 export function rememberUnsealedHandle(codeId: string, handle: string): void {
   const normalized = normalizeIdentityHandle(handle);
-  if (!codeId || !normalized || /^[a-f0-9]{64}$/.test(normalized)) return;
-  const labels = getUnsealedHandleLabels();
-  labels[codeId] = normalized;
-  localStorage.setItem(UNSEALED_HANDLE_LABELS_KEY, JSON.stringify(labels));
-  rememberAssociatedHandle(normalized);
+  if (codeId && normalized && !/^[a-f0-9]{64}$/.test(normalized)) localLabels.set(codeId, normalized);
 }
 
 export function getUnsealedHandleLabels(): Record<string, string> {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(UNSEALED_HANDLE_LABELS_KEY) ?? "{}");
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return Object.fromEntries(
-      Object.entries(parsed)
-        .filter((entry): entry is [string, string] => typeof entry[0] === "string" && typeof entry[1] === "string")
-        .map(([id, handle]) => [id, normalizeIdentityHandle(handle)])
-        .filter(([, handle]) => handle && !/^[a-f0-9]{64}$/.test(handle))
-    );
-  } catch {
-    return {};
-  }
-}
-
-export function getUnsealedHandle(codeId: string): string | null {
-  return getUnsealedHandleLabels()[codeId] ?? null;
-}
-
-export function getDevicePasscode(): string | null {
-  return localStorage.getItem(DEVICE_PASSCODE_KEY);
-}
-
-export function setDevicePasscode(passcode: string): void {
-  localStorage.setItem(DEVICE_PASSCODE_KEY, passcode);
+  return Object.fromEntries(localLabels);
 }
 
 export function markFreshLoginVerified(durationMs = 15000): void {
@@ -258,6 +198,8 @@ export function generateDevicePasscode(): string {
 }
 
 export function clearToken(): void {
+  lastHandle = null;
+  localLabels.clear();
   clearPersistentValue(TOKEN_KEY, TOKEN_COOKIE);
 }
 
@@ -529,6 +471,8 @@ export async function hydrateKeyPairFromIndexedDb(): Promise<boolean> {
 }
 
 export function clearAll(): void {
+  lastHandle = null;
+  localLabels.clear();
   clearPersistentValue(TOKEN_KEY, TOKEN_COOKIE);
   clearPersistentValue(AUTH_HANDLE_KEY, AUTH_HANDLE_COOKIE);
   clearPersistentValue(LAST_HANDLE_KEY, LAST_HANDLE_COOKIE);

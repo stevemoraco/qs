@@ -107,6 +107,7 @@ try {
   await test("button-submit").click();
   await test("button-new-room").click();
   console.log("ok - browser registration signed a fresh ML-DSA-87 challenge");
+  assert.ok(await page.evaluate(() => !document.cookie.includes("qs_last_handle")));
   stage = "defaults";
   const toggles = page.locator("fieldset input[type=checkbox]");
   assert.deepEqual(await toggles.evaluateAll(xs => xs.map(x => x.checked)), [true,true,true]);
@@ -175,6 +176,17 @@ try {
   await test("button-unlock-privacy-shield").click();
   await test("button-unlock-privacy-shield").waitFor({state:"hidden"});
   console.log("ok - blur covers immediately and device reauthentication succeeds");
+  stage = "pagehide";
+  await button.hover();
+  await page.mouse.down();
+  await canvas.waitFor({state:"visible"});
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  assert.ok(await canvas.evaluate(c => c.hidden && !c.width));
+  await page.mouse.up();
+  await page.locator("input[type=password]").fill(phrase);
+  await test("button-unlock-privacy-shield").click();
+  await test("button-unlock-privacy-shield").waitFor({state:"hidden"});
+  console.log("ok - pagehide covers and locks without waiting for a timer");
   stage = "capture";
   await button.hover();
   await page.mouse.down();
