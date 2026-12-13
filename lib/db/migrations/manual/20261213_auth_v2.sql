@@ -49,4 +49,30 @@ BEGIN
     EXECUTE format('CREATE OR REPLACE TRIGGER immutable BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION auth_v2_guard()',t);
   END LOOP;
 END $$;
+-- Upgrade an existing staging schema without replacing any records.
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='auth_v2_manifests'::regclass AND conname='auth_v2_certificate_length') THEN
+   ALTER TABLE auth_v2_manifests ADD CONSTRAINT auth_v2_certificate_length CHECK (octet_length(certificate)=211398);
+ END IF;
+END $$;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS auth_version smallint NOT NULL DEFAULT 1 CHECK (auth_version IN (1,2));
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS auth_v2_device bytea REFERENCES auth_v2_manifests(device);
+CREATE INDEX IF NOT EXISTS sessions_v2_device ON sessions(auth_v2_device) WHERE auth_version=2;
+CREATE TABLE IF NOT EXISTS auth_v2_exchange (
+ id bytea PRIMARY KEY REFERENCES auth_v2_challenges(id),
+ pending bytea, confirmation bytea,
+ CHECK (pending IS NULL OR octet_length(pending)=92),
+ CHECK (confirmation IS NULL OR octet_length(confirmation)=156)
+);
+CREATE TABLE IF NOT EXISTS auth_v2_limits (
+ bucket bytea PRIMARY KEY, period bigint NOT NULL, hits integer NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_v2_encrypted_vaults (
+ device bytea PRIMARY KEY REFERENCES auth_v2_manifests(device),
+ lookup text NOT NULL,
+ locator bytea NOT NULL CHECK (octet_length(locator)=32),
+ salt_version smallint NOT NULL DEFAULT 1 CHECK (salt_version=1),
+ sealed bytea NOT NULL CHECK (octet_length(sealed)=85760),
+ UNIQUE(lookup, locator)
+);
 COMMIT;

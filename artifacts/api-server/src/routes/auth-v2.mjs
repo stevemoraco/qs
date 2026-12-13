@@ -1,206 +1,200 @@
-// Staging only. The service keys and the fresh owner middleware must be
-// provisioned explicitly. Never mint a v1 bearer session here.
+import {serverLookupCode} from "../lib/identity-lookup.ts";
+import {enrollmentSizes} from "../../../../lib/auth-v2/vault.mjs";
 import express from "express";
-import { createHash } from "node:crypto";
-import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
-import {
-  begin,
-  finish,
-  validateEnrollment,
-  manifest,
-  confirm,
-  origin,
-  publicSize,
-  signatureSize,
-  ciphertextSize,
-} from "../../../../lib/auth-v2/protocol.mjs";
-import {
-  check,
-  equal,
-  exact,
-  hash,
-  hex,
-  split,
-  utf,
-} from "../../../../lib/auth-v2/core.mjs";
+import {createHmac,randomBytes} from "node:crypto";
+import {ml_dsa87} from "@noble/post-quantum/ml-dsa.js";
+import {manifest,confirm,sessionEnvelope,origin,publicSize,signatureSize,ciphertextSize} from "../../../../lib/auth-v2/protocol.mjs";
+import {check,equal,exact,hash,hex,split,utf,join} from "../../../../lib/auth-v2/core.mjs";
+import {box} from "../../../../lib/auth-v2/custody.mjs";
+import {hashSessionToken} from "../lib/session-token.ts";
 
-export function authV2({ pq, service, db, requireAuth, limit }) {
-  const router = express.Router();
-  // Single-instance staging only. Losing a process invalidates its challenges.
-  const pending = new Map(),
-    sessions = new Map();
-  function expire() {
-    for (const map of [pending, sessions])
-      for (const [id, item] of map) {
-        if (item.expires <= Date.now()) {
-          item.secret?.fill(0);
-          item.up?.fill(0);
-          item.down?.fill(0);
-          map.delete(id);
-        }
-      }
-  }
-  const fail = (res) => res.status(401).end();
-  router.use((req, res, next) => {
-    res.set("Cache-Control", "no-store");
-    if (
-      req.get("origin") !== origin ||
-      !req.is("application/octet-stream") ||
-      !limit(req.ip)
-    )
-      return fail(res);
-    expire();
-    next();
-  });
-  function post(path, size, handler, ...middleware) {
-    router.post(
-      path,
-      ...middleware,
-      express.raw({
-        type: "application/octet-stream",
-        limit: size,
-        inflate: false,
-      }),
-      async (req, res) => {
-        try {
-          const result = await handler(exact(req.body, size), req);
-          res.type("application/octet-stream").send(Buffer.from(result));
-        } catch {
-          return fail(res);
-        }
-      },
-    );
-  }
-  const enrollmentSize = 36 + 32 + publicSize + 2720 + 2 * signatureSize;
-  post(
-    "/enroll",
-    enrollmentSize + 2592 + 4627,
-    async (body, req) => {
-      const age = Date.now() - req.sessionCreatedAt.getTime();
-      check(age >= 0 && age < 600000);
-      const [record, legacy, proof] = split(body, [enrollmentSize, 2592, 4627]);
-      equal(record.subarray(0, 36), utf(req.userId));
-      check(
-        ml_dsa87.verify(proof, record, legacy, {
-          context: utf("grp.chat/upgrade/v2"),
-        }),
-      );
-      const { device, pub, certificate } = await validateEnrollment(pq, record);
-      const digest = await hash(pub);
-      // All inserts share one statement. A conflict rolls back the bundle too.
-      const r = await db.query(
-        `WITH owner AS (
-      SELECT user_id FROM device_credentials
-      WHERE user_id=$1 AND credential_public_key=$2 AND credential_id=$7
-        AND revoked_at IS NULL AND NOT EXISTS (SELECT FROM auth_v2_policy WHERE account=$1)
-      FOR UPDATE
-    ), saved AS (
-      INSERT INTO auth_v2_bundles(digest,payload) SELECT $3,$4 FROM owner RETURNING digest
-    ) INSERT INTO auth_v2_manifests(device,account,generation,bundle,certificate)
-      SELECT $5,$1,1,digest,$6 FROM saved RETURNING device`,
-        [
-          req.userId,
-          Buffer.from(legacy).toString("base64"),
-          digest,
-          pub,
-          device,
-          certificate,
-          "ml-dsa-87:" + createHash("sha256").update(legacy).digest("hex"),
-        ],
-      );
-      check(r.rows.length === 1);
-      return digest;
-    },
-    requireAuth,
-  );
-  const valid = ` FROM auth_v2_manifests m
-    JOIN auth_v2_bundles b ON b.digest=m.bundle
-    WHERE m.device=$1 AND NOT EXISTS (SELECT FROM auth_v2_revocations WHERE device=m.device)
-    AND NOT EXISTS (SELECT FROM auth_v2_policy WHERE account=m.account AND generation>m.generation)`;
-  post("/login/begin", 64, async (hello) => {
-    check(pending.size < 128);
-    const device = hello.subarray(0, 32);
-    const {
-      rows: [row],
-    } = await db.query(
-      "SELECT m.account,m.certificate,b.payload,b.digest" + valid,
-      [device],
-    );
-    equal(await hash(row.payload), row.digest);
-    const m = await manifest(
-      utf(row.account),
-      device,
-      row.payload,
-      row.certificate.subarray(0, 2720),
-    );
-    const item = await begin(pq, service, m, row.payload, hello);
-    await db.query(
-      "INSERT INTO auth_v2_challenges(id,device,transcript,expires_at) VALUES ($1,$2,$3,$4)",
-      [item.id, device, item.binding, new Date(item.expires)],
-    );
-    pending.set(hex(item.id), {
-      secret: item.secret,
-      expires: item.expires,
-      device,
-    });
-    return item.packet;
-  });
-  post(
-    "/login/finish",
-    32 + ciphertextSize + signatureSize + 64,
-    async (body) => {
-      const id = body.subarray(0, 32),
-        key = hex(id),
-        item = pending.get(key);
-      check(item);
-      pending.delete(key);
-      try {
-        const {
-          rows: [row],
-        } = await db.query(
-          `UPDATE auth_v2_challenges SET consumed_at=clock_timestamp()
-        WHERE id=$2 AND device=$1 AND consumed_at IS NULL AND expires_at>clock_timestamp()
-        RETURNING transcript`,
-          [item.device, id],
-        );
-        check(row);
-        const {
-          rows: [account],
-        } = await db.query("SELECT b.payload,m.account" + valid, [item.device]);
-        const s = await finish(
-          pq,
-          service,
-          account.payload,
-          row.transcript,
-          item.secret,
-          body,
-        );
-        check(Date.now() < item.expires && sessions.size < 128);
-        sessions.set(key, { ...s, device: item.device, expires: item.expires });
-        return s.reply;
-      } finally {
-        item.secret.fill(0);
-      }
-    },
-  );
-  post("/session/confirm", 96, async (body) => {
-    const [id, proof] = split(body, [32, 64]),
-      key = hex(id),
-      session = sessions.get(key);
-    check(session);
-    sessions.delete(key);
-    try {
-      equal(await confirm(session.up, id), proof);
-      const { rows } = await db.query("SELECT m.account" + valid, [
-        session.device,
-      ]);
-      check(rows.length === 1 && session.expires > Date.now());
-      return await confirm(session.down, id);
-    } finally {
-      session.up.fill(0);
-      session.down.fill(0);
-    }
-  });
-  router.use((_err, _req, res, _next) => fail(res));
-  return router;
+const valid=` FROM auth_v2_manifests m JOIN auth_v2_bundles b ON b.digest=m.bundle
+ WHERE m.device=$1 AND NOT EXISTS (SELECT FROM auth_v2_revocations WHERE device=m.device)
+ AND NOT EXISTS (SELECT FROM auth_v2_policy WHERE account=m.account AND generation>m.generation)`;
+const recordSize=36+32+publicSize+2720+2*signatureSize;
+const uuid=b=>{const s=Buffer.from(b).toString("ascii"); equal(utf(s),b);check(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s));return s};
+async function transaction(db,fn){
+ if(db.transaction)return db.transaction(fn);
+ const client=await db.connect();
+ try{await client.query("BEGIN");const result=await fn(client);await client.query("COMMIT");return result}
+ catch(e){await client.query("ROLLBACK");throw e}finally{client.release()}
+}
+
+export function authV2({db,run,service,wasm,stateKey,requireAuth}){
+ exact(stateKey,32);
+ const router=express.Router();
+ const fail=res=>res.status(401).end();
+ async function limit(scope,value,max){
+ const key=createHmac("sha256",stateKey).update(scope).update(value).digest();
+ const {rows}=await db.query(`INSERT INTO auth_v2_limits AS l (bucket,period,hits)
+ VALUES ($1,floor(extract(epoch from clock_timestamp())/60),1)
+ ON CONFLICT(bucket) DO UPDATE SET period=excluded.period,
+ hits=CASE WHEN l.period=excluded.period THEN l.hits+1 ELSE 1 END
+ RETURNING hits`,[key]);
+ check(rows[0].hits<=max);
+ }
+ router.use(async(req,res,next)=>{
+ res.set("Cache-Control","no-store");
+ try{
+ await limit("ip",req.ip,180);
+ if(req.method==="GET" && req.path==="/core.wasm")return res.type("application/wasm").send(Buffer.from(wasm));
+ if(req.method==="GET" && req.path==="/service.bin")return res.type("application/octet-stream").send(Buffer.from(service.certificate));
+ check(req.get("origin")===origin && req.is("application/octet-stream"));
+ next();
+ }catch{return fail(res)}
+ });
+ function post(path,size,handler,...middleware){
+ router.post(path,...middleware,express.raw({type:"application/octet-stream",limit:size,inflate:false}),async(req,res)=>{
+ try{
+ const result=await handler(exact(req.body,size),req);
+ res.type("application/octet-stream").send(Buffer.from(result));
+ }catch{return fail(res)}
+ });
+ }
+ async function rootFor(account){
+ const {rows}=await db.query("SELECT substring(certificate from 1 for 2720) AS root FROM auth_v2_manifests WHERE account=$1 AND generation=1",[account]);
+ check(rows.length===1);return rows[0].root;
+ }
+
+ function lookup(bytes){
+ const handle=Buffer.from(bytes).toString("utf8");
+ check(/^[0-9a-f]{64}$/.test(handle));
+ return serverLookupCode(handle);
+ }
+ post("/vault",96,async body=>{
+ const [handle,locator]=split(body,[64,32]);
+ const {rows:[row]}=await db.query(`SELECT v.sealed,b.payload FROM auth_v2_encrypted_vaults v
+ JOIN auth_v2_manifests m USING(device) JOIN auth_v2_bundles b ON b.digest=m.bundle
+ WHERE v.lookup=$1 AND v.locator=$2 AND NOT EXISTS (SELECT FROM auth_v2_revocations WHERE device=v.device)`,[lookup(handle),locator]);
+ check(row);return join(row.payload,row.sealed);
+ });
+ for(const upgrade of [false,true]){
+ post(upgrade?"/enroll":"/register",enrollmentSizes.reduce((a,b)=>a+b)+4627,async(body,req)=>{
+ const [handle,locator,record,kem,dsa,sealed,proof]=split(body,[...enrollmentSizes,4627]);
+ const account=uuid(record.subarray(0,36));
+ const code=lookup(handle);
+ await limit("enroll",code,5);
+ if(upgrade){
+ const age=Date.now()-req.sessionCreatedAt.getTime();
+ check(age>=0 && age<600000 && req.userId===account);
+ }
+ check(ml_dsa87.verify(proof,await hash(body.subarray(0,-4627)),dsa,{context:utf("grp.chat/"+(upgrade?"enroll":"register")+"/v2")}));
+ const {device,pub,certificate}=await run("validate",record,1);
+ const digest=await hash(pub);
+ const keys=[Buffer.from(kem).toString("base64"),Buffer.from(dsa).toString("base64")];
+ await transaction(db,async tx=>{
+ if(upgrade){
+ const {rows}=await tx.query(`SELECT u.id FROM users u JOIN identity_codes i ON i.owner_user_id=u.id
+ WHERE u.id=$1 AND i.code=$2 AND i.active AND i.kind='alias' AND u.kem_public_key=$3 AND u.dsa_public_key=$4
+ AND NOT EXISTS (SELECT FROM auth_v2_policy WHERE account=u.id) FOR UPDATE`,[account,code,...keys]);
+ check(rows.length===1);
+ }else{
+ await tx.query(`INSERT INTO users(id,username,auth_handle_hash,password_hash,kem_public_key,dsa_public_key)
+ VALUES($1,$2,$3,'!disabled',$4,$5)`,[account,randomBytes(12).toString("hex"),randomBytes(32).toString("hex"),...keys]);
+ await tx.query("INSERT INTO identity_codes(owner_user_id,code,kind) VALUES($1,$2,'alias')",[account,code]);
+ }
+ await tx.query("INSERT INTO auth_v2_bundles(digest,payload) VALUES($1,$2)",[digest,pub]);
+ await tx.query("INSERT INTO auth_v2_manifests(device,account,generation,bundle,certificate) VALUES($1,$2,1,$3,$4)",[device,account,digest,certificate]);
+ await tx.query("INSERT INTO auth_v2_encrypted_vaults(device,lookup,locator,sealed) VALUES($1,$2,$3,$4)",[device,code,locator,sealed]);
+ });
+ return digest;
+ },...(upgrade?[requireAuth]:[]));
+ }
+ post("/generation",36+2720,async body=>{
+ const account=uuid(body.subarray(0,36));
+ equal(await rootFor(account),body.subarray(36));
+ const {rows}=await db.query("SELECT max(generation)+1 AS n FROM auth_v2_manifests WHERE account=$1",[account]);
+ const n=Buffer.alloc(8);n.writeBigUInt64BE(BigInt(rows[0].n));return n;
+ });
+ post("/recover",8+recordSize,async body=>{
+ const generation=Number(body.readBigUInt64BE());
+ const account=uuid(body.subarray(8,44));
+ await limit("recover",account,5);
+ check(generation>1);
+ const root=await rootFor(account);
+ equal(root,body.subarray(8+68+publicSize,8+68+publicSize+2720));
+ const {device,pub,certificate}=await run("validate",body.subarray(8),generation);
+ const digest=await hash(pub);
+ const r=await db.query(`WITH saved AS (
+ INSERT INTO auth_v2_bundles(digest,payload) SELECT $1,$2
+ WHERE $3::bigint=(SELECT max(generation)+1 FROM auth_v2_manifests WHERE account=$4)
+ RETURNING digest)
+ INSERT INTO auth_v2_manifests(device,account,generation,bundle,certificate)
+ SELECT $5,$4,$3,digest,$6 FROM saved RETURNING device`,[digest,pub,generation,account,device,certificate]);
+ check(r.rows.length===1);return digest;
+ });
+ post("/revoke",68+signatureSize,async body=>{
+ const [id,device,sig]=split(body,[36,32,signatureSize]);
+ const account=uuid(id);
+ await limit("revoke",account,10);
+ await run("revoke",await rootFor(account),id,device,sig);
+ await transaction(db,async tx=>{
+ const locked=await tx.query("SELECT device FROM auth_v2_manifests WHERE device=$1 AND account=$2 FOR UPDATE",[device,account]);
+ check(locked.rows.length===1);
+ await tx.query("INSERT INTO auth_v2_revocations(device) VALUES ($1) ON CONFLICT DO NOTHING",[device]);
+ await tx.query("UPDATE sessions SET expires_at=clock_timestamp() WHERE auth_version=2 AND auth_v2_device=$1 AND expires_at>clock_timestamp()",[device]);
+ });
+ return hash(device);
+ });
+ post("/login/begin",64,async hello=>{
+ const device=hello.subarray(0,32);
+ const {rows:[row]}=await db.query("SELECT m.account,m.generation,m.certificate,b.payload,b.digest"+valid,[device]);
+ check(row);
+ await limit("device",device,32);
+ equal(await hash(row.payload),row.digest);
+ const m=await manifest(utf(row.account),device,row.payload,row.certificate.subarray(0,2720),Number(row.generation));
+ const item=await run("begin",m,row.payload,hello);
+ try{
+ const pending=await box(stateKey,"begin/"+hex(item.id)+hex(device)+hex(item.binding),item.secret,true);
+ await db.query(`WITH c AS (INSERT INTO auth_v2_challenges(id,device,transcript,expires_at)
+ VALUES ($1,$2,$3,least($4::timestamptz,clock_timestamp()+interval '60 seconds')) RETURNING id)
+ INSERT INTO auth_v2_exchange(id,pending) SELECT id,$5 FROM c`,[item.id,device,item.binding,new Date(item.expires),pending]);
+ return item.packet;
+ }finally{item.secret.fill(0)}
+ });
+ post("/login/finish",32+ciphertextSize+signatureSize+64,async body=>{
+ const id=body.subarray(0,32);
+ const {rows:[row]}=await db.query(`UPDATE auth_v2_challenges c SET consumed_at=clock_timestamp()
+ FROM auth_v2_exchange x WHERE c.id=$1 AND x.id=c.id AND c.consumed_at IS NULL AND c.expires_at>clock_timestamp()
+ RETURNING c.device,c.transcript,x.pending`,[id]);
+ check(row);
+ const {rows:[account]}=await db.query("SELECT b.payload,m.account"+valid,[row.device]);
+ check(account);
+ const binding=hex(id)+hex(row.device)+hex(row.transcript);
+ const secret=await box(stateKey,"begin/"+binding,row.pending);
+ let s,raw;
+ try{
+ s=await run("finish",account.payload,row.transcript,secret,body);
+ raw=join(s.up,s.down);
+ const sealed=await box(stateKey,"confirm/"+binding,raw,true);
+ const r=await db.query(`UPDATE auth_v2_exchange x SET pending=NULL,confirmation=$2 FROM auth_v2_challenges c
+ WHERE x.id=$1 AND c.id=x.id AND c.expires_at>clock_timestamp() RETURNING x.id`,[id,sealed]);
+ check(r.rows.length===1);return s.reply;
+ }finally{secret.fill(0);raw?.fill(0);s?.up.fill(0);s?.down.fill(0)}
+ });
+ post("/session/confirm",96,async body=>{
+ const [id,proof]=split(body,[32,64]);
+ const {rows:[row]}=await db.query(`SELECT c.device,c.transcript,x.confirmation FROM auth_v2_challenges c JOIN auth_v2_exchange x USING(id)
+ WHERE id=$1 AND consumed_at IS NOT NULL AND expires_at>clock_timestamp() AND confirmation IS NOT NULL`,[id]);
+ check(row);
+ const raw=await box(stateKey,"confirm/"+hex(id)+hex(row.device)+hex(row.transcript),row.confirmation);
+ try{
+ const [up,down]=split(raw,[64,64]);
+ equal(await confirm(up,id),proof);
+ const token=randomBytes(48).toString("hex");
+ const out=join(await confirm(down,id),await sessionEnvelope(down,id,utf(token),true));
+ await transaction(db,async tx=>{
+ await tx.query("SELECT device FROM auth_v2_manifests WHERE device=$1 FOR UPDATE",[row.device]);
+ const {rows:[account]}=await tx.query("SELECT m.account"+valid,[row.device]);
+ check(account);
+ const claimed=await tx.query(`UPDATE auth_v2_exchange x SET confirmation=NULL FROM auth_v2_challenges c
+ WHERE x.id=$1 AND c.id=x.id AND x.confirmation=$2 AND c.expires_at>clock_timestamp() RETURNING x.id`,[id,row.confirmation]);
+ check(claimed.rows.length===1);
+ await tx.query("INSERT INTO sessions(user_id,token,expires_at,auth_version,auth_v2_device) VALUES($1,$2,clock_timestamp()+interval '1 hour',2,$3)",[account.account,hashSessionToken(token),row.device]);
+ });
+ return out;
+ }finally{raw.fill(0)}
+ });
+ router.use((_err,_req,res,_next)=>fail(res));
+ return router;
 }

@@ -1,6 +1,10 @@
 import { Router, type IRouter } from "express";
 import healthRouter from "./health";
 import authRouter from "./auth";
+import { pool } from "@workspace/db";
+import { requireAuth } from "../middlewares/auth";
+// @ts-ignore Pure ESM shared with the isolated protocol harness.
+import { productionV2 } from "./auth-v2-pool.mjs";
 import usersRouter from "./users";
 import roomsRouter from "./rooms";
 import messagesRouter from "./messages";
@@ -15,6 +19,7 @@ import errorLogsRouter from "./error-logs";
 const router: IRouter = Router();
 
 router.use(healthRouter);
+router.use("/auth/v2", productionV2(pool,requireAuth));
 router.use(authRouter);
 router.use(usersRouter);
 router.use(roomsRouter);

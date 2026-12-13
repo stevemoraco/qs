@@ -23,7 +23,7 @@ try {
     ),
   );
   mock.module("@workspace/db", {
-    exports: { ...schema, db: drizzle(pg, { schema }) },
+    exports: { ...schema, pool: pg, db: drizzle(pg, { schema }) },
   });
   process.env.QS_KEEP_SYNTHETIC_ROWS = "1";
   await import("./e2e-api-chat.ts");
