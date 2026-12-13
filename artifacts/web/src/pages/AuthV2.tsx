@@ -1,11 +1,6 @@
 import { useState } from "react";
 import { hashIdentityCode, getToken } from "@/lib/auth";
-import { createLocalFactor, localWrapFactor } from "@/lib/local-prf";
-
-type Local = {
-  account: string;
-  factor?: Awaited<ReturnType<typeof createLocalFactor>>;
-};
+type Local = { account: string };
 async function exchange(action: "login" | "enroll", data: FormData) {
   const handle = await hashIdentityCode(String(data.get("handle")));
   const slot = "qs.v2.stage." + handle;
@@ -37,18 +32,10 @@ async function exchange(action: "login" | "enroll", data: FormData) {
       (c) => c.charCodeAt(0),
     );
     if (salt.length !== 32) throw Error();
-    if (data.has("prf")) record.factor = await createLocalFactor();
   } else {
     if (!enrolled) throw Error();
     record = JSON.parse(enrolled);
   }
-  const factor = record.factor;
-  const prf = factor
-    ? await localWrapFactor(
-        Uint8Array.from(factor.credential),
-        Uint8Array.from(factor.input),
-      )
-    : undefined;
   const worker = new Worker(
     new URL("../lib/auth-v2.worker.mjs", import.meta.url),
     { type: "module" },
@@ -64,10 +51,8 @@ async function exchange(action: "login" | "enroll", data: FormData) {
           phrase,
           salt,
           pin,
-          prf,
           authorization,
         },
-        prf ? [prf.buffer] : [],
       );
     });
     if (action === "enroll") localStorage.setItem(slot, JSON.stringify(record));
@@ -145,12 +130,6 @@ export default function AuthV2({ action }: { action: "login" | "enroll" }) {
               autoComplete="current-password"
             />
           </label>
-          {action === "enroll" && (
-            <label className="block">
-              <input type="checkbox" name="prf" /> Require this device’s local
-              passkey too. Losing access will lock this test vault.
-            </label>
-          )}
           <button className="bg-primary text-primary-foreground w-full p-3">
             {action === "enroll" ? "Stage this device" : "Confirm test session"}
           </button>

@@ -58,7 +58,7 @@ async function post(path, body, authorization) {
     path === "login/begin" ? 72 + ciphertextSize + signatureSize : 64,
   );
 }
-async function wrapKey(phrase, salt, prf) {
+async function wrapKey(phrase, salt) {
   check(phrase.length >= 16);
   const bytes = utf(phrase);
   try {
@@ -72,11 +72,10 @@ async function wrapKey(phrase, salt, prf) {
         256,
       ),
     );
-    const combined = join(stretched, ...(prf ? [exact(prf, 32)] : []));
     try {
       const key = await crypto.subtle.importKey(
         "raw",
-        combined,
+        stretched,
         "HKDF",
         false,
         ["deriveKey"],
@@ -94,9 +93,9 @@ async function wrapKey(phrase, salt, prf) {
         ["encrypt", "decrypt"],
       );
     } finally {
-      combined.fill(0);
+
       stretched.fill(0);
-      prf?.fill(0);
+
     }
   } finally {
     bytes.fill(0);
@@ -165,7 +164,7 @@ async function run(pq, input) {
     const key = random(32);
     const raw = join(...user.sk);
     try {
-      const wrapping = await wrapKey(phrase, salt, input.prf);
+      const wrapping = await wrapKey(phrase, salt);
       const vaultKey = await crypto.subtle.importKey(
         "raw",
         key,
@@ -205,7 +204,7 @@ async function run(pq, input) {
   const { device, salt, pub, root, wrapped, sealed } = await vault(account);
   const m = await manifest(id, device, pub, root);
   const key = await crypt(
-    await wrapKey(phrase, salt, input.prf),
+    await wrapKey(phrase, salt),
     wrapped,
     m,
     false,
