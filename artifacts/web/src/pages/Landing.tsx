@@ -59,7 +59,7 @@ const FEATURES = [
   {
     icon: <Eye className="w-6 h-6" />,
     title: "On-Device Camera Detection",
-    desc: "When enabled in chat, an on-device detector uses the selfie camera to look for nearby recording devices and can lock sensitive content when it detects one.",
+    desc: "An optional camera check looks for extra viewers, bright reflections and sudden flashes. It can miss captures.",
   },
   {
     icon: <Clock className="w-6 h-6" />,
@@ -83,8 +83,8 @@ const ALGORITHMS = [
 const PRIVACY_FEATURES = [
   {
     icon: <Camera className="w-5 h-5" />,
-    title: "Front-camera recording-device detection",
-    desc: "The web client can watch the selfie camera with an on-device object detector for phones, laptops, tablets, cameras, and webcams near the screen. Expo keeps a front-camera sentinel live and reports scan state.",
+    title: "Optional front camera guard",
+    desc: "Web checks run locally. Guarded messages stay covered when the front camera is unavailable. Expo cannot yet verify these checks.",
   },
   {
     icon: <MousePointerClick className="w-5 h-5" />,
@@ -134,7 +134,7 @@ const PRIVACY_FEATURES = [
 ];
 
 const HERO_FEATURES = [
-  { icon: <Camera className="w-4 h-4" />, label: "Selfie camera sees another device or screenshot flash, locks chat + warns them" },
+  { icon: <Camera className="w-4 h-4" />, label: "Opt in to local viewer and reflection checks" },
   { icon: <ScanFace className="w-4 h-4" />, label: "ML-DSA-87 challenge verification" },
   { icon: <MousePointerClick className="w-4 h-4" />, label: "Hold-to-reveal messages that rehide on release" },
   { icon: <Server className="w-4 h-4" />, label: "Experimental quorum decay uses server-side time attestations" },
@@ -225,7 +225,7 @@ const DISTRIBUTION_DEFENSES = [
   {
     icon: <ScanFace className="w-5 h-5" />,
     title: "Physical capture awareness",
-    copy: "Camera-based local checks look for another recording device or screen-flash reflection while sensitive content is revealed.",
+    copy: "When selected, camera guard looks for extra faces and possible lens or flash reflections. Detection can be wrong.",
   },
   {
     icon: <MonitorOff className="w-5 h-5" />,
@@ -290,7 +290,7 @@ const PROTOCOL_COMPARISON = [
     quantumShieldLead: "Plaintext only appears while you deliberately reveal it.",
     signalLead: "once a message is on screen, malware or a camera can copy it.",
     imessageLead: "previews, screenshots, and backups can expose what encryption protected.",
-    quantumShield: "You hold to reveal one message at a time. Let go, switch tabs, scroll, background the app, trigger capture warnings, or point another camera at the screen and the chat hides again.",
+    quantumShield: "Hold to reveal one message. Release, blur and supported capture events clear its display. Optional camera checks cannot detect every recording.",
     signal: "Signal can protect local use with app lock, screen security, disappearing messages, and notification privacy where the operating system supports it.",
     imessage: "iMessage relies on Apple device protections like lock screen settings, notification privacy, Focus, and device-level screenshot/backup behavior.",
     warning: "What this means: the screen is often the weakest moment. A second phone, malware, a screenshot, a backup, or a notification preview can expose content after perfect encryption already did its job.",

@@ -13,25 +13,31 @@ export async function encryptMessage(plaintext: string): Promise<{
   const rawKey = new Uint8Array(await window.crypto.subtle.exportKey("raw", key));
   const nonce = window.crypto.getRandomValues(new Uint8Array(12));
   const encoder = new TextEncoder();
-  const encrypted = await window.crypto.subtle.encrypt(
-    { name: "AES-GCM", iv: nonce },
-    key,
-    encoder.encode(plaintext)
-  );
+  const input = encoder.encode(plaintext);
+  let encrypted: ArrayBuffer;
+  try {
+    encrypted = await window.crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, key, input);
+  } catch (err) {
+    rawKey.fill(0);
+    throw err;
+  } finally { input.fill(0); }
   const ciphertext = btoa(String.fromCharCode(...new Uint8Array(encrypted)));
   const nonceB64 = btoa(String.fromCharCode(...nonce));
   return { ciphertext, nonce: nonceB64, rawKey };
 }
 
 export async function importMessageKey(rawKey: Uint8Array): Promise<CryptoKey> {
-  return window.crypto.subtle.importKey("raw", new Uint8Array(rawKey).buffer as ArrayBuffer, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  const copy = new Uint8Array(rawKey);
+  try {
+    return await window.crypto.subtle.importKey("raw", copy, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  } finally { copy.fill(0); }
 }
 
 export async function decryptMessage(
   ciphertext: string,
   nonce: string,
   key: CryptoKey
-): Promise<string> {
+): Promise<Uint8Array> {
   const ciphertextBytes = Uint8Array.from(atob(ciphertext), (c) => c.charCodeAt(0));
   const nonceBytes = Uint8Array.from(atob(nonce), (c) => c.charCodeAt(0));
   const decrypted = await window.crypto.subtle.decrypt(
@@ -39,7 +45,7 @@ export async function decryptMessage(
     key,
     ciphertextBytes
   );
-  return new TextDecoder().decode(decrypted);
+  return new Uint8Array(decrypted);
 }
 
 export function clearBytes(value: Uint8Array | null | undefined): void {

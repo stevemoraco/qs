@@ -17,6 +17,7 @@
     "@types/node": "catalog:",
     "@workspace/db": "workspace:*",
     "drizzle-orm": "catalog:",
+    "playwright-core": "1.56.1",
     "tsx": "catalog:"
   }
 }

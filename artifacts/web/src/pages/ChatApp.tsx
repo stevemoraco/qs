@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useRef, useLayoutEffect } from "react";
 import { useLocation } from "wouter";
 import {
   Shield,
@@ -21,6 +21,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  useSetCameraGuardDefault,
   useGetRooms,
   getGetRoomsQueryKey,
   usePostRooms,
@@ -49,7 +50,8 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { clearEphemeralSecrets, clearToken, getDsaPublicKey, getDsaPublicKeysAsync, getKemSecretKeysAsync, getLastHandle, getLocalKeyPairAsync, getToken, getUnsealedHandleLabels, hashIdentityCode, authenticateDevice, rememberAssociatedHandle, rememberUnsealedHandle, setAuthHandle, setLastHandle, setToken, storeKeyPair } from "@/lib/auth";
 import { clearBytes, decryptMessage, encryptMessage, importMessageKey, CIPHER_SUITE } from "@/lib/crypto";
-import { getFrameThreatDetector } from "@/lib/on-device-vision";
+import { RevealSurface } from "@/lib/reveal";
+import { guardDeadline, startGuard, freshnessMs } from "@/lib/on-device-vision";
 import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import {
@@ -75,10 +77,6 @@ declare const __QS_CLIENT_COMMIT__: string;
 const CLIENT_COMMIT = typeof __QS_CLIENT_COMMIT__ === "string" ? __QS_CLIENT_COMMIT__ : "unknown";
 type VersionTone = "ok" | "remote-behind" | "mismatch";
 const CAPTURE_WARNING_MS = 8000;
-const FLASH_SCAN_MS = 60;
-const FLASH_FRAME_WIDTH = 64;
-const FLASH_FRAME_HEIGHT = 40;
-const FLASH_DEBUG_SEND_MS = 500;
 const KEY_BUNDLE_TRUST_KEY = "qs_trusted_key_bundles_v1";
 const KEY_BUNDLE_WARNING_KEY = "qs_key_bundle_warning_v1";
 const OFFLINE_ME_KEY = "qs_offline_me_v1";
@@ -113,6 +111,7 @@ type RecipientEncryptedKeys = Record<string, RecipientEncryptedKeyValue>;
 type SendRecipientEncryptedKeys = SendMessageRequest["recipientEncryptedKeys"];
 
 type OfflineMe = {
+  cameraGuardDefault?: boolean;
   id: string;
   username: string;
   displayName?: string | null;
@@ -215,35 +214,6 @@ function errorCode(err: unknown): string | null {
     return (data as { code: string }).code;
   }
   return null;
-}
-
-function reportClientError(input: {
-  code?: string | null;
-  message: string;
-  method?: string | null;
-  path?: string | null;
-  statusCode?: number | null;
-  clientVersion?: string | null;
-  details?: Record<string, unknown>;
-}): void {
-  customFetch("/api/logs/client-error", {
-    method: "POST",
-    responseType: "json",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      level: "error",
-      code: input.code ?? null,
-      message: input.message,
-      method: input.method ?? null,
-      path: input.path ?? window.location.pathname,
-      statusCode: input.statusCode ?? null,
-      clientCommit: CLIENT_COMMIT,
-      clientVersion: input.clientVersion ?? null,
-      details: input.details ?? {},
-    }),
-  }).catch((err) => {
-    console.warn("Client error log persist failed", err);
-  });
 }
 
 function isUnrecoverableQueuedSendError(err: unknown): boolean {
@@ -905,6 +875,10 @@ async function unwrapMessageKeyForMe(wrappedValue: RecipientEncryptedKeyValue): 
 }
 
 type Room = {
+  blindNames?: boolean;
+  holdToReveal?: boolean;
+  guardMinutes?: number;
+  createdAt?: string;
   id: string;
   name?: string | null;
   type: "direct" | "group";
@@ -1038,6 +1012,7 @@ function verifyKeyBundleSignature(bundle: { kemPublicKey?: string | null; dsaPub
 }
 
 function getRoomLabel(room: Room, currentUserId?: string): string {
+  if (room.blindNames !== false) return "Private channel";
   if (room.name) return room.name;
   if (room.type === "direct" && room.members) {
     const other = room.members.find((m) => m.id !== currentUserId);
@@ -1124,8 +1099,8 @@ function CameraScanStatus({
   const [open, setOpen] = useState(false);
   const cfg = {
     scanning: { dot: "bg-muted-foreground/60", text: "text-muted-foreground", label: "STARTING PRIVACY SCAN" },
-    clear: { dot: "bg-primary animate-pulse", text: "text-primary", label: "PRIVACY ENSURED" },
-    threat: { dot: "bg-destructive animate-pulse", text: "text-destructive", label: "RECORDING DEVICE DETECTED" },
+    clear: { dot: "bg-primary animate-pulse", text: "text-primary", label: "ONE VIEWER IN FRAME" },
+    threat: { dot: "bg-destructive animate-pulse", text: "text-destructive", label: "REVEAL PAUSED" },
     unavailable: { dot: "bg-muted-foreground/40", text: "text-muted-foreground", label: "PRIVACY SCAN OFFLINE" },
   }[status];
   return (
@@ -1145,7 +1120,7 @@ function CameraScanStatus({
         <div className="absolute left-4 right-4 top-full z-50 mt-2 border border-primary/30 bg-background/95 p-4 shadow-xl backdrop-blur">
           <p className="font-mono text-xs tracking-widest text-primary mb-2">WHY THE CAMERA IS ON</p>
           <p className="font-mono text-xs text-muted-foreground leading-relaxed">
-            QuantumShield uses your front camera locally to look for nearby recording devices pointed at the screen and sudden screen-flash reflections that may indicate a screenshot. Frames are processed on this device for privacy-shield decisions and are not uploaded or attached to messages.
+            The front camera checks face count, eye landmarks, reflections and flashes on this device. These signals can miss a recording or mistake glare for a lens. Camera frames stay local.
           </p>
         </div>
       )}
@@ -1364,16 +1339,23 @@ function MessageExpiry({ expiresAt, revealed }: { expiresAt: string | null | und
 }
 
 function NewRoomDialog({
+  cameraDefault,
   onClose,
   currentUserId,
   codenameForUser,
 }: {
   onClose: () => void;
   currentUserId: string;
+  cameraDefault: boolean;
   codenameForUser: (id: string) => string;
 }) {
   const qc = useQueryClient();
-  const [name, setName] = useState("");
+  const [blindNames, setBlindNames] = useState(true);
+  const [holdToReveal, setHold] = useState(true);
+  const [guard, setGuard] = useState(cameraDefault ? "forever" : "off");
+  const [minutes, setMinutes] = useState("15");
+  const guardMinutes = guard === "off" ? 0 : guard === "forever" ? -1 : Number(minutes);
+  const invalidDuration = guard === "timed" && (!Number.isInteger(guardMinutes) || guardMinutes < 1 || guardMinutes > 10080);
   const [type, setType] = useState<"direct" | "group">("direct");
   const [ttl, setTtl] = useState<number | null>(300);
   const [ttlMode, setTtlMode] = useState<"after_view" | "after_send">("after_view");
@@ -1418,9 +1400,11 @@ function NewRoomDialog({
   };
 
   const handleCreate = () => {
+    if (invalidDuration) return;
     createRoom.mutate({
       data: {
-        name: name || null,
+        name: null,
+        blindNames, holdToReveal, guardMinutes,
         type,
         memberIds: selectedIds,
         ttlSeconds: ttl,
@@ -1441,7 +1425,7 @@ function NewRoomDialog({
 
   return (
     <div className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-md border border-border bg-card p-6">
+      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto border border-border bg-card p-5">
         <div className="flex items-center justify-between mb-6">
           <h2 className="font-mono font-bold tracking-tight">NEW ENCRYPTED CHANNEL</h2>
           <button onClick={onClose} className="text-muted-foreground hover:text-foreground" data-testid="button-close-dialog">
@@ -1450,17 +1434,38 @@ function NewRoomDialog({
         </div>
 
         <div className="space-y-4">
-          <div>
-            <label className="font-mono text-xs text-muted-foreground block mb-2 tracking-widest">CHANNEL NAME (OPTIONAL)</label>
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="w-full bg-background border border-border px-3 py-2 font-mono text-sm focus:outline-none focus:border-primary/60"
-              placeholder="Channel name..."
-              data-testid="input-room-name"
-            />
-          </div>
-
+          <fieldset className="grid gap-3 border border-primary/30 p-4 text-sm">
+            <legend className="px-2 text-primary font-mono text-xs tracking-widest">CHAT SECURITY</legend>
+            {[
+              { label: "Expiry and degradation", checked: ttl !== null, change: (on: boolean) => {
+                setTtl(on ? 300 : null);
+                if (!on) setDecayMode("standard");
+              }},
+              { label: "Blind member names", checked: blindNames, change: setBlindNames },
+              { label: "RAM-only hold to reveal", checked: holdToReveal, change: setHold },
+            ].map(({ label, checked, change }) => (
+              <label className="flex items-center justify-between gap-3 cursor-pointer" key={label}>
+                {label}
+                <input type="checkbox" className="size-4 accent-primary" checked={checked}
+                  onChange={e => change(e.target.checked)} />
+              </label>
+            ))}
+            {!holdToReveal && <p className="text-xs text-muted-foreground">Mouse hover also reveals. Leaving, releasing or switching away covers the message.</p>}
+            <label className="grid gap-2 border-t border-border pt-3">Front camera guard
+              <select className="bg-background border border-border p-2" value={guard}
+                onChange={e => setGuard(e.target.value)} data-testid="camera-mode">
+                <option value="off">Off</option>
+                <option value="timed">On for a duration</option>
+                <option value="forever">On forever</option>
+              </select>
+            </label>
+            {guard === "timed" && <label className="grid gap-1">Minutes from creation (1–10,080)
+              <input type="number" min={1} max={10080} step={1} required value={minutes}
+                onChange={e => setMinutes(e.target.value)} className="bg-background border border-border p-2" />
+            </label>}
+            {guard !== "off" && <p className="text-xs text-muted-foreground">While this room is open, local checks look for extra viewers, lens reflections and flashes. They can miss captures. Reveal requires a working front camera.</p>}
+          </fieldset>
+          {createRoom.isError && <p role="alert">Could not save this chat. Check your settings and retry.</p>}
           <div>
             <label className="font-mono text-xs text-muted-foreground block mb-2 tracking-widest">TYPE</label>
             <div className="flex gap-2">
@@ -1483,7 +1488,7 @@ function NewRoomDialog({
             <label className="font-mono text-xs text-muted-foreground block mb-2 tracking-widest">MESSAGE EXPIRY (TTL)</label>
             <select
               value={ttl ?? ""}
-              onChange={(e) => setTtl(e.target.value ? Number(e.target.value) : null)}
+              onChange={e => { setTtl(e.target.value ? Number(e.target.value) : null); if (!e.target.value) setDecayMode("standard"); }}
               className="w-full bg-background border border-border px-3 py-2 font-mono text-sm focus:outline-none focus:border-primary/60"
               data-testid="select-ttl"
             >
@@ -1537,6 +1542,7 @@ function NewRoomDialog({
                 <button
                   key={option.value}
                   type="button"
+                  disabled={ttl === null}
                   onClick={() => setDecayMode(option.value)}
                   className={`border px-3 py-2 font-mono text-xs ${
                     decayMode === option.value ? "border-amber-500 bg-amber-500/10 text-amber-500" : "border-border text-muted-foreground hover:border-amber-500/50"
@@ -1579,7 +1585,7 @@ function NewRoomDialog({
                 {searchResults
                   .filter((u) => u.id !== currentUserId)
                   .map((u) => {
-                    const visibleName = revealedUserId === u.id ? (u.displayName ?? u.username) : codenameForUser(u.id);
+                    const visibleName = !blindNames && revealedUserId === u.id ? (u.displayName ?? u.username) : codenameForUser(u.id);
                     return (
                       <button
                         key={u.id}
@@ -1614,7 +1620,7 @@ function NewRoomDialog({
 
           <button
             onClick={handleCreate}
-            disabled={createRoom.isPending}
+            disabled={createRoom.isPending || invalidDuration}
             className="w-full bg-primary text-primary-foreground font-mono text-xs tracking-widest py-3 hover:bg-primary/90 disabled:opacity-50"
             data-testid="button-create-room"
           >
@@ -1744,13 +1750,16 @@ function ProfilePanel({
   codename,
 }: {
   onClose: () => void;
-  me: { id: string; username: string; displayName?: string | null; avatarColor?: string | null };
+  me: { cameraGuardDefault?: boolean; id: string; username: string; displayName?: string | null; avatarColor?: string | null };
   codename: string;
 }) {
   const qc = useQueryClient();
   const [, setLocation] = useLocation();
   const isMobile = useIsMobile();
   const [revealed, setRevealed] = useState(false);
+  const preference = useSetCameraGuardDefault({
+    mutation: { onSuccess: async () => { await qc.invalidateQueries({ queryKey: getGetAuthMeQueryKey() }); } },
+  });
   const [newCode, setNewCode] = useState("");
   const [newKind, setNewKind] = useState<"alias" | "invite">("alias");
   const [newTtl, setNewTtl] = useState<number>(315360000);
@@ -1962,6 +1971,12 @@ function ProfilePanel({
         </div>
 
         <div className="p-4 space-y-4">
+          <label className="flex items-center justify-between gap-4 p-3 border border-border text-sm">
+            Default camera guard to On forever for new chats
+            <input type="checkbox" checked={me.cameraGuardDefault === true} disabled={preference.isPending}
+              onChange={e => preference.mutate({ data: { enabled: e.target.checked } })} />
+          </label>
+          {preference.isError && <p role="alert">Could not save the account preference.</p>}
           <div
             className="border border-border/50 bg-background/50 p-4"
             onPointerEnter={() => {
@@ -2264,7 +2279,7 @@ function RoomView({
   onBack,
   codenameForUser,
   roomCodename,
-  onSensitiveRevealChange,
+  locked,
   online,
 }: {
   room: Room;
@@ -2272,12 +2287,12 @@ function RoomView({
   onBack: () => void;
   codenameForUser: (id: string) => string;
   roomCodename: string;
-  onSensitiveRevealChange: (active: boolean) => void;
+  locked: boolean;
   online: boolean;
 }) {
   const qc = useQueryClient();
   const [input, setInput] = useState("");
-  const [heldPlaintext, setHeldPlaintext] = useState<{ id: string; text: string } | null>(null);
+  const [shown, setShown] = useState<string | null>(null);
   const [revealError, setRevealError] = useState<{ id: string; text: string } | null>(null);
   const [hidden, setHidden] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -2287,11 +2302,40 @@ function RoomView({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const shouldStickToBottomRef = useRef(true);
   const lastScrolledRoomRef = useRef(room.id);
-  const revealTokenRef = useRef(0);
-  const touchRevealActiveRef = useRef(false);
-  const activeRevealRef = useRef<{ id: string; input: "mouse" | "touch"; released: boolean; painted: boolean } | null>(null);
-  const revealFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mouseRevealHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const surface = useMemo(() => new RevealSurface(), []);
+  const deadline = guardDeadline(room.guardMinutes, room.createdAt);
+  const [guarded, setGuarded] = useState(() => deadline > Date.now());
+  const [guardReason, setReason] = useState("Starting camera");
+  const clearedAt = useRef(0);
+  const blocked = useRef(locked);
+  const allowed = () => !blocked.current && !document.hidden && document.hasFocus() &&
+    (deadline <= Date.now() || (clearedAt.current > 0 && performance.now() - clearedAt.current < freshnessMs));
+
+  function forceHideRevealedMsg() {
+    surface.cover();
+    setShown(null);
+    setRevealedSenderId(null);
+    setRevealRoomName(false);
+    clearEphemeralSecrets();
+  }
+
+  useLayoutEffect(() => {
+    blocked.current = locked;
+    forceHideRevealedMsg();
+    clearedAt.current = 0;
+    if (locked || !guarded) return;
+    setReason("Starting camera");
+    const close = startGuard((reason, at) => {
+      clearedAt.current = reason ? 0 : at;
+      if (reason) forceHideRevealedMsg();
+      setReason(reason);
+    });
+    const timer = Number.isFinite(deadline) ? window.setTimeout(() => {
+      forceHideRevealedMsg();
+      setGuarded(false);
+    }, Math.max(0, deadline - Date.now())) : undefined;
+    return () => { close(); clearTimeout(timer); clearedAt.current = 0; };
+  }, [locked, guarded, deadline]);
 
   const { data: liveMessages = [] } = useGetRoomsRoomIdMessages(
     room.id,
@@ -2437,19 +2481,20 @@ function RoomView({
       setNowMs(now);
       for (const msg of messages as Message[]) {
         if (msg.expiresAt && new Date(msg.expiresAt).getTime() <= now) {
-          if (heldPlaintext?.id === msg.id) forceHideRevealedMsg();
+          if (shown === msg.id) forceHideRevealedMsg();
         }
       }
     };
     purgeExpiredKeys();
     const interval = setInterval(purgeExpiredKeys, 1000);
     return () => clearInterval(interval);
-  }, [heldPlaintext?.id, messages]);
+  }, [shown, messages]);
 
   useEffect(() => {
-    if (!heldPlaintext?.id) return;
-    const msg = (messages as Message[]).find((item) => item.id === heldPlaintext.id);
-    if (!msg?.expiresAt) return;
+    if (!shown) return;
+    const msg = (messages as Message[]).find((item) => item.id === shown);
+    if (!msg) { forceHideRevealedMsg(); return; }
+    if (!msg.expiresAt) return;
     const delay = new Date(msg.expiresAt).getTime() - Date.now();
     if (delay <= 0) {
       forceHideRevealedMsg();
@@ -2457,7 +2502,7 @@ function RoomView({
     }
     const timeout = setTimeout(forceHideRevealedMsg, delay);
     return () => clearTimeout(timeout);
-  }, [heldPlaintext?.id, messages]);
+  }, [shown, messages]);
 
   useEffect(() => {
     const onVis = () => {
@@ -2471,20 +2516,26 @@ function RoomView({
     const onFocus = () => setHidden(document.visibilityState === "hidden");
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener("blur", onBlur);
+    window.addEventListener("pagehide", onBlur);
+    window.addEventListener("qs-cover", forceHideRevealedMsg);
+    window.addEventListener("pointerup", forceHideRevealedMsg, true);
+    window.addEventListener("pointercancel", forceHideRevealedMsg, true);
     window.addEventListener("focus", onFocus);
     const block = (e: Event) => e.preventDefault();
     document.addEventListener("contextmenu", block);
     return () => {
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("pagehide", onBlur);
+      window.removeEventListener("qs-cover", forceHideRevealedMsg);
+      window.removeEventListener("pointerup", forceHideRevealedMsg, true);
+      window.removeEventListener("pointercancel", forceHideRevealedMsg, true);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("contextmenu", block);
     };
   }, []);
 
-  useEffect(() => {
-    return () => onSensitiveRevealChange(false);
-  }, [onSensitiveRevealChange]);
+  useLayoutEffect(() => () => { blocked.current = true; surface.cover(); }, [surface]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2680,20 +2731,6 @@ function RoomView({
         const sentMessage = await postQueuedMessage(queued);
         applySendSuccess(sentMessage);
       } catch (err) {
-        reportClientError({
-          code: errorCode(err) ?? "SEND_MESSAGE_REJECTED",
-          message: errorMessage(err),
-          method: "POST",
-          path: `/api/rooms/${room.id}/messages`,
-          statusCode: errorStatus(err),
-          details: {
-            roomId: room.id,
-            queued: true,
-            memberCount: room.memberCount,
-            recipientCount: Object.keys(recipientEncryptedKeys).length,
-            online: canReachServer,
-          },
-        });
         if (isMemberMismatchError(err)) {
           try {
             const refreshedEntry = await rebuildForFreshMembers();
@@ -2701,14 +2738,6 @@ function RoomView({
             applySendSuccess(sentMessage);
             return;
           } catch (retryErr) {
-            reportClientError({
-              code: errorCode(retryErr) ?? "SEND_MESSAGE_AUTOHEAL_FAILED",
-              message: errorMessage(retryErr),
-              method: "POST",
-              path: `/api/rooms/${room.id}/messages`,
-              statusCode: errorStatus(retryErr),
-              details: { roomId: room.id, autoHealAttempt: true },
-            });
             await deleteOutboxEntry(queued.id).catch(() => {});
             window.dispatchEvent(new Event("qs-offline-outbox-changed"));
             setQueuedMessages((current) => current.filter((msg) => msg.id !== queuedMessage.id && msg.signature !== queuedMessage.signature));
@@ -2731,18 +2760,6 @@ function RoomView({
         }
       }
     } catch (err) {
-      reportClientError({
-        code: errorCode(err) ?? "SEND_MESSAGE_CLIENT_ERROR",
-        message: errorMessage(err),
-        method: "POST",
-        path: `/api/rooms/${room.id}/messages`,
-        statusCode: errorStatus(err),
-        details: {
-          roomId: room.id,
-          memberCount: room.memberCount,
-          online,
-        },
-      });
       setSendError(err instanceof Error ? err.message : "Could not send message.");
       setInput(text);
     } finally {
@@ -2751,149 +2768,30 @@ function RoomView({
     }
   };
 
-  const revealMsg = async (msg: Message) => {
-    const revealToken = ++revealTokenRef.current;
-    const revealInput = activeRevealRef.current?.id === msg.id ? activeRevealRef.current.input : "mouse";
-    if (msg.expiresAt && new Date(msg.expiresAt).getTime() <= Date.now()) {
-      forceHideRevealedMsg();
-      return;
-    }
-    setRevealError((current) => (current?.id === msg.id ? null : current));
-    const verified = await verifyMessageSignature(room.id, msg);
-    if (!verified) {
-      const legacyMessage = isLegacySignatureGraceMessage(msg);
-      if (msg.senderId !== currentUserId && !legacyMessage && revealToken === revealTokenRef.current) {
-        setRevealError({
-          id: msg.id,
-          text: msg.signature ? "Message signature could not be verified." : "This message was not signed by a verified sender key.",
-        });
-      }
-      if (msg.senderId !== currentUserId && !legacyMessage) return;
-    }
-    const k = msg.recipientEncryptedKeys?.[currentUserId]
-      ? await unwrapMessageKeyForMe(msg.recipientEncryptedKeys[currentUserId])
-      : null;
-    if (!k) {
-      if (revealToken === revealTokenRef.current) {
-        setRevealError({
-          id: msg.id,
-          text: msg.recipientEncryptedKeys?.[currentUserId]
-            ? "No local decrypt key on this device. Link from the device that created this account."
-            : "This message was not encrypted for this device.",
-        });
-      }
-      return;
-    }
+  const revealMsg = async (msg: Message, button: HTMLButtonElement) => {
+    const canvas = button.querySelector("canvas");
+    forceHideRevealedMsg();
+    const valid = () => allowed() && (!msg.expiresAt || Date.parse(msg.expiresAt) > Date.now());
+    if (!canvas || !valid()) return;
+    const ticket = surface.begin();
+    setRevealError(null);
     try {
-      const plaintext = await decryptMessage(msg.ciphertext, msg.nonce, k);
-      if (revealToken !== revealTokenRef.current) return;
-      if (msg.expiresAt && new Date(msg.expiresAt).getTime() <= Date.now()) {
-        forceHideRevealedMsg();
+      const verified = await verifyMessageSignature(room.id, msg);
+      if (!surface.current(ticket) || !valid()) return;
+      if (!verified) {
+        setRevealError({ id: msg.id, text: "Message signature could not be verified." });
         return;
       }
-      if (activeRevealRef.current?.id === msg.id) {
-        activeRevealRef.current.painted = true;
-      }
-      setHeldPlaintext({ id: msg.id, text: plaintext });
-      if (activeRevealRef.current?.id === msg.id && activeRevealRef.current.released && revealInput === "touch") {
-        if (revealFallbackTimerRef.current) clearTimeout(revealFallbackTimerRef.current);
-        revealFallbackTimerRef.current = setTimeout(forceHideRevealedMsg, 900);
-      }
+      const k = msg.recipientEncryptedKeys?.[currentUserId]
+        ? await unwrapMessageKeyForMe(msg.recipientEncryptedKeys[currentUserId])
+        : null;
+      if (!surface.current(ticket) || !valid()) return;
+      if (!k) throw new Error();
+      const bytes = await decryptMessage(msg.ciphertext, msg.nonce, k);
+      if (surface.paint(ticket, canvas, bytes, valid)) setShown(msg.id);
     } catch {
-      if (revealToken === revealTokenRef.current) {
-        setRevealError({ id: msg.id, text: "This message was encrypted to an older local key that is not on this install." });
-      }
+      if (surface.current(ticket)) setRevealError({ id: msg.id, text: "Cannot decrypt on this device." });
     }
-  };
-
-  const hideRevealedMsg = () => {
-    if (touchRevealActiveRef.current) return;
-    if (activeRevealRef.current?.input === "mouse" && !activeRevealRef.current.released) return;
-    hideRevealedMsgNow();
-  };
-
-  const forceHideRevealedMsg = () => {
-    touchRevealActiveRef.current = false;
-    activeRevealRef.current = null;
-    clearEphemeralSecrets();
-    hideRevealedMsgNow();
-  };
-
-  const hideRevealedMsgNow = () => {
-    if (revealFallbackTimerRef.current) {
-      clearTimeout(revealFallbackTimerRef.current);
-      revealFallbackTimerRef.current = null;
-    }
-    if (mouseRevealHideTimerRef.current) {
-      clearTimeout(mouseRevealHideTimerRef.current);
-      mouseRevealHideTimerRef.current = null;
-    }
-    revealTokenRef.current += 1;
-    setRevealedSenderId(null);
-    onSensitiveRevealChange(false);
-    setHeldPlaintext((current) => {
-      if (!current) return null;
-      return { id: current.id, text: "" };
-    });
-    queueMicrotask(() => setHeldPlaintext(null));
-  };
-
-  const startMessageReveal = (event: React.PointerEvent<HTMLButtonElement>, msg: Message) => {
-    if (event.pointerType === "touch") return;
-    startMouseMessageReveal(msg);
-  };
-
-  const startMouseMessageReveal = (msg: Message) => {
-    if (mouseRevealHideTimerRef.current) {
-      clearTimeout(mouseRevealHideTimerRef.current);
-      mouseRevealHideTimerRef.current = null;
-    }
-    onSensitiveRevealChange(true);
-    activeRevealRef.current = { id: msg.id, input: "mouse", released: false, painted: false };
-    void revealMsg(msg);
-  };
-
-  const endMouseMessageReveal = () => {
-    if (mouseRevealHideTimerRef.current) clearTimeout(mouseRevealHideTimerRef.current);
-    const activeReveal = activeRevealRef.current;
-    if (activeReveal?.input === "mouse") {
-      activeReveal.released = true;
-    }
-    mouseRevealHideTimerRef.current = setTimeout(() => {
-      if (activeRevealRef.current?.input === "mouse") activeRevealRef.current = null;
-      clearEphemeralSecrets();
-      hideRevealedMsg();
-    }, 120);
-  };
-
-  const endPointerMessageReveal = (event: React.PointerEvent<HTMLButtonElement>) => {
-    if (event.pointerType === "touch" || touchRevealActiveRef.current) return;
-    if (event.type === "pointerup") return;
-    clearEphemeralSecrets();
-    hideRevealedMsg();
-  };
-
-  const startTouchMessageReveal = (event: React.TouchEvent<HTMLButtonElement>, msg: Message) => {
-    event.preventDefault();
-    event.stopPropagation();
-    onSensitiveRevealChange(true);
-    touchRevealActiveRef.current = true;
-    activeRevealRef.current = { id: msg.id, input: "touch", released: false, painted: false };
-    void revealMsg(msg);
-  };
-
-  const endTouchMessageReveal = (event: React.TouchEvent<HTMLButtonElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const activeReveal = activeRevealRef.current;
-    if (!activeReveal || activeReveal.input !== "touch") {
-      forceHideRevealedMsg();
-      return;
-    }
-    activeReveal.released = true;
-    touchRevealActiveRef.current = false;
-    clearEphemeralSecrets();
-    if (activeReveal.painted) forceHideRevealedMsg();
   };
 
   const isExpired = (expiresAt?: string | null) => {
@@ -2906,7 +2804,7 @@ function RoomView({
     if (scrollEl) {
       shouldStickToBottomRef.current = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 96;
     }
-    hideRevealedMsg();
+    forceHideRevealedMsg();
   };
 
   return (
@@ -2955,6 +2853,7 @@ function RoomView({
         </div>
       </div>
 
+      {guarded && !locked && <CameraScanStatus status={!guardReason ? "clear" : guardReason === "Starting camera" ? "scanning" : "threat"} detail={guardReason} />}
       <div
         ref={messagesScrollRef}
         className="flex-1 overflow-y-auto p-4 space-y-3 select-none"
@@ -2972,13 +2871,12 @@ function RoomView({
         {messages.map((msg) => {
           const isOwn = msg.senderId === currentUserId;
           const expired = isExpired(msg.expiresAt);
-          const plaintext = heldPlaintext?.id === msg.id ? heldPlaintext.text : undefined;
+          const visible = shown === msg.id;
           const error = revealError?.id === msg.id ? revealError.text : undefined;
-          const senderLabel = revealedSenderId === msg.senderId ? (msg.senderUsername ?? codenameForUser(msg.senderId)) : codenameForUser(msg.senderId);
+          const senderLabel = room.blindNames === false && revealedSenderId === msg.senderId ? (msg.senderUsername ?? codenameForUser(msg.senderId)) : codenameForUser(msg.senderId);
           const experimentalDecay = room.decayMode === "experimental_quorum_decay";
           const decayEvidence = experimentalDecay ? getDecayEvidence(msg as Message, nowMs) : null;
-          const showGarbledPreview = !!decayEvidence?.active && !!plaintext;
-          const blockRevealForDecay = showGarbledPreview && !!decayEvidence?.expired;
+          const blockRevealForDecay = !!decayEvidence?.expired;
           const fuzzLabel = isOwn && msg.localFuzzing ? latestFuzzDeliveryLabel(msg.createdAt, room.deliveryFuzzSeconds, nowMs) : null;
 
           return (
@@ -2986,8 +2884,6 @@ function RoomView({
               key={msg.id}
               className={`flex ${isOwn ? "justify-end" : "justify-start"}`}
               data-testid={`message-${msg.id}`}
-              onMouseEnter={() => startMouseMessageReveal(msg as Message)}
-              onMouseLeave={endMouseMessageReveal}
             >
               <div
                 className={`max-w-[85%] md:max-w-[70%] ${isOwn ? "items-end" : "items-start"} flex flex-col gap-1`}
@@ -3012,10 +2908,10 @@ function RoomView({
                   {msg.localQueued && (
                     <span className="font-mono text-[10px] tracking-widest text-primary">QUEUED</span>
                   )}
-                  {fuzzLabel && plaintext && (
+                  {fuzzLabel && visible && (
                     <span className="font-mono text-[10px] tracking-widest text-amber-500">FUZZING</span>
                   )}
-                  <MessageExpiry expiresAt={msg.expiresAt} revealed={!!plaintext} />
+                  <MessageExpiry expiresAt={msg.expiresAt} revealed={visible} />
                 </div>
                 <div
                   className={`px-4 py-3 border ${
@@ -3026,7 +2922,7 @@ function RoomView({
                 >
                   {expired && !experimentalDecay ? (
                     <p className="font-mono text-xs text-muted-foreground italic">
-                      Message expired — cryptographically destroyed
+                      Message expired
                     </p>
                   ) : expired ? (
                     <p className="font-mono text-xs text-muted-foreground italic">
@@ -3044,44 +2940,32 @@ function RoomView({
                   ) : (
                     <button
                       type="button"
-                      onPointerDown={(event) => startMessageReveal(event, msg as Message)}
-                      onPointerUp={endPointerMessageReveal}
-                      onTouchStart={(event) => startTouchMessageReveal(event, msg as Message)}
-                      onTouchEnd={endTouchMessageReveal}
-                      onTouchCancel={endTouchMessageReveal}
-                      onTouchMove={(event) => event.preventDefault()}
+                      onPointerDown={e => { if (e.isPrimary && e.button === 0) void revealMsg(msg as Message, e.currentTarget); }}
+                      onPointerEnter={e => {
+                        if (room.holdToReveal === false && e.pointerType === "mouse" && !e.buttons) void revealMsg(msg as Message, e.currentTarget);
+                      }}
+                      onPointerUp={forceHideRevealedMsg}
+                      onPointerLeave={forceHideRevealedMsg}
+                      onPointerCancel={forceHideRevealedMsg}
+                      onLostPointerCapture={forceHideRevealedMsg}
+                      onBlur={forceHideRevealedMsg}
+                      onKeyDown={e => {
+                        if (e.key === " " || e.key === "Enter") {
+                          e.preventDefault();
+                          if (!e.repeat) void revealMsg(msg as Message, e.currentTarget);
+                        }
+                      }}
+                      onKeyUp={forceHideRevealedMsg}
                       onContextMenu={(event) => event.preventDefault()}
                       className="block w-full text-left select-none"
                       style={{ WebkitTouchCallout: "none", WebkitUserSelect: "none", touchAction: "none" }}
                       data-testid={`button-hold-reveal-${msg.id}`}
                     >
-                      {plaintext ? (
-                        <span>
-                          <span className="block font-mono text-sm">{plaintext}</span>
-                          {showGarbledPreview && (
-                            <span className="mt-2 block">
-                              <span className="block font-mono text-[10px] tracking-widest text-amber-500 mb-2">
-                                {decayEvidence?.text} / QUORUM DECAY EVIDENCE
-                              </span>
-                              <span className="block font-mono text-xs break-all text-muted-foreground" data-testid={`message-decay-preview-${msg.id}`}>
-                                {deterministicGarbledPreview(msg as Message)}
-                              </span>
-                            </span>
-                          )}
-                        </span>
-                      ) : showGarbledPreview ? (
-                        <span>
-                          <span className="block font-mono text-[10px] tracking-widest text-amber-500 mb-2">
-                            {decayEvidence?.text} / QUORUM DECAY EVIDENCE
-                          </span>
-                          <span className="block font-mono text-xs break-all text-muted-foreground hover:text-primary" data-testid={`message-decay-preview-${msg.id}`}>
-                            {deterministicGarbledPreview(msg as Message)}
-                          </span>
-                        </span>
-                      ) : (
+                      <canvas hidden aria-hidden="true" className="max-w-full" />
+                      {!visible && (
                         <span className="flex items-center gap-2 font-mono text-xs text-muted-foreground hover:text-primary">
                           <Lock className="w-3 h-3" />
-                          Encrypted — hover or hold to reveal
+                          {room.holdToReveal === false ? "Hover or hold to reveal" : "Hold to reveal"}
                         </span>
                       )}
                     </button>
@@ -3095,7 +2979,7 @@ function RoomView({
                     <p className="mt-2 font-mono text-[10px] leading-snug text-primary">
                       Encrypted on this device. It will be sent to the server when you are back online.
                     </p>
-                  ) : fuzzLabel && plaintext ? (
+                  ) : fuzzLabel && visible ? (
                     <p className="mt-2 font-mono text-[10px] leading-snug text-amber-500">
                       Sent to server and being fuzzed. Recipient will receive it sometime in the next {fuzzLabel} at the latest.
                     </p>
@@ -3103,7 +2987,7 @@ function RoomView({
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-xs text-muted-foreground">
-                    {plaintext ? formatTime(msg.createdAt) : "TIME SEALED"}
+                    {visible ? formatTime(msg.createdAt) : "TIME SEALED"}
                   </span>
                   <Shield className="w-3 h-3 text-primary/50" />
                 </div>
@@ -3161,29 +3045,16 @@ export default function ChatApp() {
   const [privacyShield, setPrivacyShield] = useState<{ active: boolean; reason: string; error?: string }>({ active: false, reason: "" });
   const [captureWarning, setCaptureWarning] = useState<string | null>(null);
   const [privacyHandle, setPrivacyHandle] = useState(() => getLastHandle() ?? "");
+  const lockGeneration = useRef(0);
   const [privacyNeedsHandle, setPrivacyNeedsHandle] = useState(() => !getLastHandle());
   const [isUnlockingPrivacy, setIsUnlockingPrivacy] = useState(false);
-  const [cameraStatus, setCameraStatus] = useState<"scanning" | "clear" | "threat" | "unavailable">("scanning");
-  const [cameraStatusDetail, setCameraStatusDetail] = useState("");
   const [unlockPhrase, setUnlockPhrase] = useState("");
   const [keyRepairStatus, setKeyRepairStatus] = useState<{ ok: boolean; reason: string } | null>(null);
   const [keyRepairBusy, setKeyRepairBusy] = useState(false);
   const [revealedNameId, setRevealedNameId] = useState<string | null>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const detectionIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const privacyAutoUnlockAttemptedRef = useRef(false);
   const revealNameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoKeyRepairAttemptedRef = useRef(false);
   const captureWarningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const activeRoomIdRef = useRef<string | null>(null);
-  const sensitiveRevealActiveRef = useRef(false);
-  const flashScanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const flashCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const flashBaselineRef = useRef<{ avg: number; brightRatio: number; peak: number } | null>(null);
-  const flashStreakRef = useRef(0);
-  const lastFlashDebugAtRef = useRef(0);
-  const cameraStreamRef = useRef<MediaStream | null>(null);
-  const startingCameraRef = useRef<Promise<void> | null>(null);
   const codenameFor = useMemo(() => createSessionCodenameFactory(), []);
   const qc = useQueryClient();
 
@@ -3215,14 +3086,6 @@ export default function ChatApp() {
     setAuthHandle(auth.authHandle);
     setLastHandle(handle);
   };
-
-  const setSensitiveReveal = useCallback((active: boolean) => {
-    sensitiveRevealActiveRef.current = active;
-    if (!active) {
-      flashBaselineRef.current = null;
-      flashStreakRef.current = 0;
-    }
-  }, []);
 
   useEffect(() => {
     if (!liveMe) return;
@@ -3302,18 +3165,6 @@ export default function ChatApp() {
             await deleteOutboxEntry(entry.id);
             window.dispatchEvent(new Event("qs-offline-outbox-changed"));
           }
-          reportClientError({
-            code: errorCode(err) ?? "OUTBOX_FLUSH_FAILED",
-            message: errorMessage(err),
-            method: "POST",
-            path: `/api/rooms/${entry.roomId}/messages`,
-            statusCode: errorStatus(err),
-            clientVersion: versionLabel,
-            details: {
-              roomId: entry.roomId,
-              queuedAgeMs: Date.now() - new Date(entry.createdAt).getTime(),
-            },
-          });
           console.warn("Queued message flush failed", err);
           if (!cancelled) setOutboxCount((await getOutboxEntries()).length);
           continue;
@@ -3479,39 +3330,6 @@ export default function ChatApp() {
     };
   }, []);
 
-  useEffect(() => {
-    const onError = (event: ErrorEvent) => {
-      reportClientError({
-        code: "WINDOW_ERROR",
-        message: event.message || "Unhandled browser error",
-        clientVersion: versionLabel,
-        details: {
-          filename: event.filename,
-          lineno: event.lineno,
-          colno: event.colno,
-        },
-      });
-    };
-    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
-      reportClientError({
-        code: "UNHANDLED_REJECTION",
-        message: errorMessage(event.reason),
-        clientVersion: versionLabel,
-      });
-    };
-    window.addEventListener("error", onError);
-    window.addEventListener("unhandledrejection", onUnhandledRejection);
-    return () => {
-      window.removeEventListener("error", onError);
-      window.removeEventListener("unhandledrejection", onUnhandledRejection);
-    };
-  }, [versionLabel]);
-
-  useEffect(() => {
-    activeRoomIdRef.current = activeRoomId;
-  }, [activeRoomId]);
-
-
   const codenameForUser = (id: string) => codenameFor(`user:${id}`);
   const codenameForRoom = (id: string) => codenameFor(`room:${id}`);
   const scheduleNameReveal = (id: string) => {
@@ -3525,10 +3343,11 @@ export default function ChatApp() {
   };
   const lockPrivacyShield = (reason: string) => {
     clearEphemeralSecrets();
-    setPrivacyShield((current) => {
-      if (!current.active) privacyAutoUnlockAttemptedRef.current = false;
-      return { active: true, reason: current.active ? current.reason : reason };
-    });
+    lockGeneration.current++;
+    window.dispatchEvent(new Event("qs-cover"));
+    clearNameReveal();
+    setUnlockPhrase("");
+    setPrivacyShield({ active: true, reason });
   };
 
   const warnCaptureAttempt = (reason: string) => {
@@ -3554,183 +3373,6 @@ export default function ChatApp() {
     warnCaptureAttempt(reason);
   };
 
-  const scanCameraFlash = (video: HTMLVideoElement): { triggered: boolean; candidate: boolean; detail: string; metrics?: Record<string, number | boolean | string> } => {
-    const noFlash = { triggered: false, candidate: false, detail: "" };
-    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || video.videoWidth === 0 || video.videoHeight === 0) return noFlash;
-
-    const canvas = flashCanvasRef.current ?? document.createElement("canvas");
-    if (!flashCanvasRef.current) {
-      canvas.width = FLASH_FRAME_WIDTH;
-      canvas.height = FLASH_FRAME_HEIGHT;
-      flashCanvasRef.current = canvas;
-    }
-
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return noFlash;
-    ctx.drawImage(video, 0, 0, FLASH_FRAME_WIDTH, FLASH_FRAME_HEIGHT);
-    const data = ctx.getImageData(0, 0, FLASH_FRAME_WIDTH, FLASH_FRAME_HEIGHT).data;
-
-    let luminanceTotal = 0;
-    let brightPixels = 0;
-    let veryBrightPixels = 0;
-    let peak = 0;
-    const pixelCount = FLASH_FRAME_WIDTH * FLASH_FRAME_HEIGHT;
-    for (let i = 0; i < data.length; i += 4) {
-      const lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
-      luminanceTotal += lum;
-      if (lum > 165) brightPixels += 1;
-      if (lum > 205) veryBrightPixels += 1;
-      if (lum > peak) peak = lum;
-    }
-
-    const avg = luminanceTotal / pixelCount;
-    const brightRatio = brightPixels / pixelCount;
-    const veryBrightRatio = veryBrightPixels / pixelCount;
-    const baseline = flashBaselineRef.current ?? { avg, brightRatio, peak };
-    const avgDelta = avg - baseline.avg;
-    const brightDelta = brightRatio - baseline.brightRatio;
-    const peakDelta = peak - baseline.peak;
-    const globalFlash = avgDelta > 17 && brightDelta > 0.025 && avg > 42;
-    const localizedFlash = peakDelta > 24 && brightDelta > 0.012 && veryBrightRatio > 0.004;
-    const brightBloom = veryBrightRatio > 0.028 && brightDelta > 0.01 && avgDelta > 7;
-    const dimPeakFlash = peakDelta > 42 && avgDelta > 0.35 && avg > 1 && brightDelta > -0.01;
-    const dimPeakCandidate = peakDelta > 36 && avgDelta > 0.25 && avg > 1 && brightDelta > -0.01;
-    const strongFlash = avgDelta > 34 || brightDelta > 0.075 || (peakDelta > 44 && veryBrightRatio > 0.01);
-    const candidate = globalFlash || localizedFlash || brightBloom || dimPeakCandidate;
-    flashStreakRef.current = candidate ? flashStreakRef.current + 1 : 0;
-    const isFlash = strongFlash || dimPeakFlash || flashStreakRef.current >= 2;
-    flashBaselineRef.current = candidate
-      ? baseline
-      : {
-          avg: baseline.avg * 0.9 + avg * 0.1,
-          brightRatio: baseline.brightRatio * 0.9 + brightRatio * 0.1,
-          peak: baseline.peak * 0.86 + peak * 0.14,
-        };
-    if (isFlash) flashStreakRef.current = 0;
-    return {
-      triggered: isFlash,
-      candidate,
-      detail: `FLASH A+${avgDelta.toFixed(0)} B+${(brightDelta * 100).toFixed(1)} P+${peakDelta.toFixed(0)} V${(veryBrightRatio * 100).toFixed(1)}%`,
-      metrics: {
-        avg: Math.round(avg),
-        avgDelta: Math.round(avgDelta),
-        brightPct: Number((brightRatio * 100).toFixed(1)),
-        brightDeltaPct: Number((brightDelta * 100).toFixed(1)),
-        veryBrightPct: Number((veryBrightRatio * 100).toFixed(1)),
-        peak: Math.round(peak),
-        peakDelta: Math.round(peakDelta),
-        candidate,
-        strongFlash,
-        dimPeakFlash,
-        dimPeakCandidate,
-        triggered: isFlash,
-        streak: flashStreakRef.current,
-        scanMs: FLASH_SCAN_MS,
-      },
-    };
-  };
-
-  const stopCamera = () => {
-    if (detectionIntervalRef.current) {
-      clearInterval(detectionIntervalRef.current);
-      detectionIntervalRef.current = null;
-    }
-    if (flashScanIntervalRef.current) {
-      clearInterval(flashScanIntervalRef.current);
-      flashScanIntervalRef.current = null;
-    }
-    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
-    cameraStreamRef.current = null;
-    flashBaselineRef.current = null;
-    flashStreakRef.current = 0;
-    if (videoRef.current) videoRef.current.srcObject = null;
-  };
-
-  const isCameraRunning = () => {
-    const stream = cameraStreamRef.current;
-    return !!stream && stream.getVideoTracks().some((track) => track.readyState === "live" && track.enabled);
-  };
-
-  const startCamera = async (force = false) => {
-    if (!force && isCameraRunning()) return;
-    if (startingCameraRef.current) return startingCameraRef.current;
-
-    startingCameraRef.current = (async () => {
-      stopCamera();
-      setCameraStatus("scanning");
-      setCameraStatusDetail("STARTING");
-
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
-        cameraStreamRef.current = stream;
-        stream.getVideoTracks().forEach((track) => {
-          const handleCameraLost = () => {
-            lockPrivacyShield("Camera privacy scan stopped. Secure content is locked until camera access is restored.");
-            setCameraStatus("unavailable");
-            setCameraStatusDetail("CAMERA STOPPED");
-          };
-          track.addEventListener("ended", handleCameraLost, { once: true });
-          track.addEventListener("mute", handleCameraLost, { once: true });
-        });
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-        }
-
-        const detector = await getFrameThreatDetector();
-        if (!detector) {
-          setCameraStatus("unavailable");
-          setCameraStatusDetail("MODEL UNAVAILABLE");
-          return;
-        }
-        setCameraStatus("clear");
-        setCameraStatusDetail("ON-DEVICE");
-
-        flashScanIntervalRef.current = setInterval(() => {
-          if (!videoRef.current) return;
-          if (!sensitiveRevealActiveRef.current) {
-            flashBaselineRef.current = null;
-            flashStreakRef.current = 0;
-            return;
-          }
-          const flash = scanCameraFlash(videoRef.current);
-          if (!flash.triggered) return;
-          lockForCaptureAttempt("Possible screenshot flash reflected in the selfie camera. Secure content was hidden.");
-          setCameraStatus("threat");
-          setCameraStatusDetail(`FLASH GUARD / ${flash.detail}`);
-        }, FLASH_SCAN_MS);
-
-        detectionIntervalRef.current = setInterval(async () => {
-          if (!videoRef.current) return;
-          try {
-            const threats = await detector.detect(videoRef.current);
-            const strongest = threats.sort((a, b) => b.score - a.score)[0];
-            setCameraStatus(strongest ? "threat" : "clear");
-            if (strongest) {
-              lockPrivacyShield(`Another device may be photographing this screen: ${strongest.label}.`);
-              const roomId = activeRoomIdRef.current;
-            }
-            setCameraStatusDetail(
-              strongest
-                ? `${strongest.label.toUpperCase()} ${(strongest.score * 100).toFixed(0)}%`
-                : "ON-DEVICE",
-            );
-          } catch {
-            setCameraStatus("unavailable");
-            setCameraStatusDetail("SCAN ERROR");
-          }
-        }, 2200);
-      } catch {
-        setCameraStatus("unavailable");
-        setCameraStatusDetail("CAMERA DENIED");
-      } finally {
-        startingCameraRef.current = null;
-      }
-    })();
-
-    return startingCameraRef.current;
-  };
-
   const unlockPrivacyShield = async (source: "auto" | "manual" = "manual") => {
     setPrivacyShield((current) => ({ ...current, error: undefined }));
     setIsUnlockingPrivacy(true);
@@ -3739,7 +3381,9 @@ export default function ChatApp() {
       const handle = normalizeCodeInput(getLastHandle() || privacyHandle || "");
       attemptedHandle = handle;
       if (!online || !handle) throw new Error("Connect and supply your original handle to unlock.");
+      const generation = lockGeneration.current;
       const data = await authenticateDevice(handle, unlockPhrase);
+      if (generation !== lockGeneration.current || document.hidden || !document.hasFocus()) return;
       setToken(data.token);
       setAuthHandle(data.authHandle);
       setLastHandle(handle);
@@ -3773,7 +3417,7 @@ export default function ChatApp() {
       const key = event.key.toLowerCase();
       const isPrintScreen = key === "printscreen";
       const isMacScreenshotCombo = event.metaKey && event.shiftKey && ["3", "4", "5"].includes(key);
-      if (isPrintScreen || isMacScreenshotCombo) {
+      if (isPrintScreen || isMacScreenshotCombo || (event.metaKey && event.shiftKey && key === "s")) {
         event.preventDefault();
         event.stopPropagation();
         lockForCaptureAttempt("Screenshot shortcut was detected. Secure content was hidden.");
@@ -3816,18 +3460,12 @@ export default function ChatApp() {
     };
   }, []);
 
-  useEffect(() => {
-    void startCamera();
-    return () => stopCamera();
-  }, []);
-
   return (
     <div
       className="h-screen bg-background flex flex-col overflow-hidden select-none"
       onContextMenu={(event) => event.preventDefault()}
       data-testid="chat-privacy-surface"
     >
-      <video ref={videoRef} className="absolute w-0 h-0 opacity-0 pointer-events-none" playsInline muted />
       <VersionAuditModal open={showVersionAudit} onClose={() => setShowVersionAudit(false)} />
       {privacyShield.active && (
         <div
@@ -3888,7 +3526,6 @@ export default function ChatApp() {
           </button>
         </div>
       )}
-      <CameraScanStatus status={cameraStatus} detail={cameraStatusDetail} />
       {captureWarning && (
         <div className="border-b border-destructive/30 bg-destructive/10 px-4 py-2 flex items-start gap-2" data-testid="capture-warning">
           <CameraOff className="w-4 h-4 text-destructive mt-0.5 flex-shrink-0" />
@@ -4100,7 +3737,8 @@ export default function ChatApp() {
             onBack={() => setActiveRoomId(null)}
             codenameForUser={codenameForUser}
             roomCodename={codenameForRoom(activeRoom.id)}
-            onSensitiveRevealChange={setSensitiveReveal}
+            key={JSON.stringify([activeRoom.id, activeRoom.guardMinutes, activeRoom.createdAt, activeRoom.holdToReveal, activeRoom.blindNames])}
+            locked={privacyShield.active || showNewRoom || showProfile || showVersionAudit}
             online={online}
           />
         ) : (
@@ -4131,6 +3769,7 @@ export default function ChatApp() {
 
       {showNewRoom && me && (
         <NewRoomDialog
+          cameraDefault={me.cameraGuardDefault === true}
           onClose={() => setShowNewRoom(false)}
           currentUserId={me.id}
           codenameForUser={codenameForUser}

@@ -51,7 +51,7 @@ const checks: Check[] = [
       "verifiesMessageSignature",
       "eq(messagesTable.signature, signature!)",
       "randomInt(0, fuzzSeconds + 1)",
-      "notificationPayload",
+      "res.status(201).json(messageResponse(message))",
     ]),
   },
   {

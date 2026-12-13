@@ -2,6 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
+import fs from "node:fs";
 import { execSync } from "node:child_process";
 import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
 
@@ -29,6 +30,17 @@ export default defineConfig({
     __QS_CLIENT_COMMIT__: JSON.stringify(clientCommit),
   },
   plugins: [
+    {
+      name: "local-camera-assets",
+      generateBundle() {
+        const dir = path.resolve(import.meta.dirname, "node_modules/@mediapipe/face_detection");
+        for (const file of fs.readdirSync(dir)) {
+          if (/\.(js|data|wasm|binarypb|tflite)$/.test(file)) {
+            this.emitFile({ type: "asset", fileName: "guard/" + file, source: fs.readFileSync(path.join(dir, file)) });
+          }
+        }
+      },
+    },
     react(),
     tailwindcss(),
     runtimeErrorOverlay(),
@@ -61,8 +73,6 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
-          if (id.includes("/@tensorflow/") || id.includes("/@tensorflow-models/")) return "ml-tensorflow";
-          if (id.includes("/@huggingface/") || id.includes("/onnxruntime-web/")) return "ml-transformers";
           if (id.includes("/@noble/")) return "crypto-auth";
           if (id.includes("/react/") || id.includes("/react-dom/") || id.includes("/scheduler/")) return "react-vendor";
           if (id.includes("/@radix-ui/") || id.includes("/lucide-react/")) return "ui-vendor";
