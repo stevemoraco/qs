@@ -5,6 +5,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { getDsaPublicKey, getKemPublicKey, isAuthenticated } from "@/lib/auth";
 import Landing from "@/pages/Landing";
 import Subscription from "@/pages/Subscription";
+import Enroll from "@/pages/Enroll";
 import Login from "@/pages/Login";
 import Register from "@/pages/Register";
 import ChatApp from "@/pages/ChatApp";
@@ -35,6 +36,7 @@ function Router() {
       <Route path="/" component={Landing} />
       <Route path="/checkout">{() => <Subscription />}</Route>
       <Route path="/terms">{() => <Subscription terms />}</Route>
+      <Route path="/enroll" component={Enroll} />
       <Route path="/login" component={Login} />
       <Route path="/register" component={Register} />
       <Route path="/app">

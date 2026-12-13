@@ -512,17 +512,36 @@ export async function linkDeviceWithInvite(code: string, passcode: string): Prom
   return res.json() as Promise<{ token: string; authHandle: string }>;
 }
 
-async function jsonFetch<T>(url: string, body: unknown): Promise<T> {
+class RequestFailure extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+async function jsonFetch<T>(url: string, body: unknown, token?: string): Promise<T> {
   const res = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => null) as T & { error?: string } | null;
   if (!res.ok) {
-    throw new Error(data?.error ?? "Request failed");
+    throw new RequestFailure(res.status, data?.error ?? "Verification failed. Use a recent sign-in or your existing passcode.");
   }
   return data as T;
+}
+
+async function deriveLoginKey(phrase: string, salt: Uint8Array) {
+  const { ml_dsa87 } = await import("@noble/post-quantum/ml-dsa.js");
+  const encoder = new TextEncoder();
+  const input = encoder.encode(phrase);
+  try {
+    const material = await crypto.subtle.importKey("raw", input, "PBKDF2", false, ["deriveBits"]);
+    const seed = new Uint8Array(await crypto.subtle.deriveBits({
+      name: "PBKDF2", salt: new Uint8Array(salt), iterations: 600000, hash: "SHA-256",
+    }, material, 256));
+    try {
+      return ml_dsa87.keygen(seed);
+    } finally { seed.fill(0); }
+  } finally { input.fill(0); }
 }
 
 // A device-local salt and the user's phrase reconstruct a dedicated signing seed.
@@ -536,27 +555,87 @@ export async function authenticateDevice(
   const slot = "qs.auth.v1." + handle;
   const salt = bundle ? crypto.getRandomValues(new Uint8Array(32)) : base64ToBytes(localStorage.getItem(slot) ?? "");
   if (salt.length !== 32 || phrase.length < 16) throw new Error("Use your original browser, handle and device phrase.");
-  const encoder = new TextEncoder();
-  const input = encoder.encode(phrase);
+  const { secretKey, publicKey } = await deriveLoginKey(phrase, salt);
   try {
-    const material = await crypto.subtle.importKey("raw", input, "PBKDF2", false, ["deriveBits"]);
-    const seed = new Uint8Array(await crypto.subtle.deriveBits({
-      name: "PBKDF2", salt: new Uint8Array(salt), iterations: 600000, hash: "SHA-256",
-    }, material, 256));
+    const { challenge } = await jsonFetch<{challenge: string}>("/api/auth/pq/challenge", { handle });
+    if (!/^[0-9a-f]{64}$/.test(challenge)) throw new Error("Invalid challenge");
+    const message = JSON.stringify(["grp.chat/auth/v1", action, handle, challenge,
+      ...(bundle ? [bundle.kemPublicKey, bundle.dsaPublicKey] : [])]);
+    const signature = ml_dsa87.sign(new TextEncoder().encode(message), secretKey);
+    const result = await jsonFetch<{token: string; authHandle: string}>("/api/auth/pq/" + action, {
+      handle, challenge, publicKey: bytesToBase64(publicKey), signature: bytesToBase64(signature), ...bundle,
+    });
+    if (bundle) localStorage.setItem(slot, bytesToBase64(salt));
+    return result;
+  } finally { secretKey.fill(0); }
+}
+
+// Read only the durable, current bundle. Never repair, rotate, or replace keys
+// during enrollment. A cached key alone may disappear on the next page load.
+async function enrollmentKeys() {
+  const values = await Promise.all([KEM_SK_KEY, KEM_PK_KEY, DSA_SK_KEY, DSA_PK_KEY].map(async key => {
+    const saved = await getValueFromIndexedDb(key);
+    const local = localStorage.getItem(key);
+    if (!saved || (local && local !== saved)) {
+      throw new Error("Use the original browser with its complete message keys. Keep your site data intact.");
+    }
+    return saved;
+  }));
+  return values.map(base64ToBytes);
+}
+
+export async function enrollDevice(alias: string, phrase: string, passcode?: string) {
+  const handle = await hashIdentityCode(alias);
+  const slot = "qs.auth.v1." + handle;
+  if (!navigator.locks) throw new Error("This browser cannot safely save a new login.");
+  return navigator.locks.request(slot, async () => {
+    if (localStorage.getItem(slot) !== null) throw new Error("This browser already has login data. Try signing in with your device phrase.");
+    if (phrase.length < 16 || phrase === passcode) throw new Error("Choose a separate device phrase of at least 16 characters.");
+    const { ml_kem1024 } = await import("@noble/post-quantum/ml-kem.js");
+    const { ml_dsa87 } = await import("@noble/post-quantum/ml-dsa.js");
+    const [kemSk, kemPk, dsaSk, dsaPk] = await enrollmentKeys();
+    const salt = crypto.getRandomValues(new Uint8Array(32));
+    const encoded = bytesToBase64(salt);
     try {
-      const { secretKey, publicKey } = ml_dsa87.keygen(seed);
+      const { cipherText, sharedSecret } = ml_kem1024.encapsulate(kemPk);
+      let opened: Uint8Array | undefined;
       try {
-        const { challenge } = await jsonFetch<{challenge: string}>("/api/auth/pq/challenge", { handle });
-        if (!/^[0-9a-f]{64}$/.test(challenge)) throw new Error("Invalid challenge");
-        const message = JSON.stringify(["grp.chat/auth/v1", action, handle, challenge,
-          ...(bundle ? [bundle.kemPublicKey, bundle.dsaPublicKey] : [])]);
-        const signature = ml_dsa87.sign(encoder.encode(message), secretKey);
-        const result = await jsonFetch<{token: string; authHandle: string}>("/api/auth/pq/" + action, {
-          handle, challenge, publicKey: bytesToBase64(publicKey), signature: bytesToBase64(signature), ...bundle,
-        });
-        if (bundle) localStorage.setItem(slot, bytesToBase64(salt));
-        return result;
-      } finally { secretKey.fill(0); }
-    } finally { seed.fill(0); }
-  } finally { input.fill(0); }
+        opened = ml_kem1024.decapsulate(cipherText, kemSk);
+        if (!sharedSecret.every((byte, i) => byte === opened![i])) throw new Error("Your message keys do not match. Use the original browser.");
+      } finally { sharedSecret.fill(0); opened?.fill(0); }
+
+      const token = passcode === undefined ? getToken() :
+        (await jsonFetch<{ token: string }>("/api/auth/login", { handle, passcode })).token;
+      if (!token) throw new Error("Use a recently signed-in device or your existing device passcode.");
+      const { challenge } = await jsonFetch<{challenge: string}>("/api/auth/enrollment/challenge", { handle }, token);
+      if (!/^[0-9a-f]{64}$/.test(challenge)) throw new Error("Invalid challenge");
+      const login = await deriveLoginKey(phrase, salt);
+      try {
+        const publicKey = bytesToBase64(login.publicKey);
+        const proof = new TextEncoder().encode(JSON.stringify(["grp.chat/enroll/v1", handle, challenge,
+          publicKey, bytesToBase64(kemPk), bytesToBase64(dsaPk)]));
+        const messageProof = ml_dsa87.sign(proof, dsaSk);
+        if (!ml_dsa87.verify(messageProof, proof, dsaPk)) throw new Error("The signing keys on this device do not match.");
+        const signature = ml_dsa87.sign(proof, login.secretKey);
+        // Save before submission so a dropped success response cannot orphan a login.
+        if (localStorage.getItem(slot) !== null) throw new Error("Login data changed. Try signing in.");
+        localStorage.setItem(slot, encoded);
+        if (localStorage.getItem(slot) !== encoded) throw new Error("Could not save device login data.");
+        try {
+          await jsonFetch("/api/auth/enrollment", {
+            handle, challenge, publicKey, signature: bytesToBase64(signature), messageProof: bytesToBase64(messageProof),
+          }, token);
+        } catch (error) {
+          // Only a definitive refusal allows removing our own unused salt.
+          if (error instanceof RequestFailure && error.status === 401 && localStorage.getItem(slot) === encoded) {
+            localStorage.removeItem(slot);
+            throw error;
+          }
+          throw new Error("Enrollment could not be confirmed. Try the new phrase here and keep your site data intact.");
+        }
+      } finally { login.secretKey.fill(0); }
+    } finally { kemSk.fill(0); dsaSk.fill(0); }
+    // A successful insert alone is insufficient. Exercise the normal login path.
+    return authenticateDevice(alias, phrase);
+  });
 }

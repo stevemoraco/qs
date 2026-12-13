@@ -94,4 +94,26 @@ example : (step ⟨false, []⟩ (.hold true [9])).visible = true := rfl
 #print axioms fresh_pinned
 #print axioms immediate_cover
 #print axioms release_after_trace
+-- Abstract verifier results. Login credentials are separate from message keys.
+structure Account where
+  keys : List Nat
+  messages : List Nat
+  logins : List Nat
+
+def enroll (a : Account) (fresh proofs : Bool) (login : Nat) : Account :=
+  if fresh && proofs then { a with logins := login :: a.logins } else a
+
+theorem enrollment_denied (a : Account) (fresh proofs : Bool) (login : Nat)
+    (h : fresh = false ∨ proofs = false) : enroll a fresh proofs login = a := by
+  rcases h with h | h <;> simp [enroll, h]
+
+theorem enrollment_preserves (a : Account) (fresh proofs : Bool) (login : Nat) :
+    (enroll a fresh proofs login).keys = a.keys ∧
+    (enroll a fresh proofs login).messages = a.messages ∧
+    ∀ c ∈ a.logins, c ∈ (enroll a fresh proofs login).logins := by
+  unfold enroll
+  split <;> simp <;> intro c h <;> exact Or.inr h
+
+#print axioms enrollment_denied
+#print axioms enrollment_preserves
 end Shield

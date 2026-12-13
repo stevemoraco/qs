@@ -101,3 +101,35 @@ law reveal_possible:
   for s: Display
   for x: Nat
   {step(s, Hold{True{}, x}) == Screen{True{}, x} : Display}
+
+# The verifier supplies fresh owner authorization and both signature checks.
+type Archive is Type:
+  Account{keys: Nat, messages: Nat, logins: List<Nat>}
+
+def enroll(fresh: Bool, proofs: Bool, a: Archive, login: Nat) -> Archive:
+  match fresh:
+    case False{}: a
+    case True{}:
+      match proofs:
+        case False{}: a
+        case True{}:
+          match a:
+            case Account{k, m, old}: Account{k, m, Con{login, old}}
+
+law no_session_no_change:
+  for a: Archive
+  for proofs: Bool
+  for login: Nat
+  {enroll(False{}, proofs, a, login) == a : Archive}
+
+law no_proofs_no_change:
+  for a: Archive
+  for login: Nat
+  {enroll(True{}, False{}, a, login) == a : Archive}
+
+law login_only:
+  for k: Nat
+  for m: Nat
+  for old: List<Nat>
+  for login: Nat
+  {enroll(True{}, True{}, Account{k,m,old}, login) == Account{k,m,Con{login,old}} : Archive}

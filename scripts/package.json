@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test:enrollment": "node --experimental-test-module-mocks --import tsx phase1-enrollment.mjs",
     "hello": "tsx ./src/hello.ts",
     "smoke:api-behavior": "tsx ./src/smoke-api-behavior.ts",
     "smoke:web-chat": "tsx ./src/smoke-web-chat.ts",

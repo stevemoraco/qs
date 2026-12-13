@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import { db, usersTable, sessionsTable, leadsTable, identityCodesTable, deviceCredentialsTable } from "@workspace/db";
 import { and, count, desc, eq, gt, inArray, isNull, not, or, sql } from "drizzle-orm";
 import argon2 from "argon2";
@@ -182,8 +182,8 @@ router.post("/auth/register", async (req, res) => {
 });
 
 // Login keys have a separate purpose and lifetime from message signing keys.
-const challenges = new Map<string, { handle: string; expires: number }>();
-router.post("/auth/pq/challenge", (req, res) => {
+const challenges = new Map<string, { handle: string; expires: number; session?: string }>();
+function issueChallenge(req: Request, res: Response, session?: string) {
   const handle = req.body?.handle;
   if (typeof handle !== "string" || !/^[0-9a-f]{64}$/.test(handle)) {
     res.sendStatus(400);
@@ -196,8 +196,85 @@ router.post("/auth/pq/challenge", (req, res) => {
     return;
   }
   const challenge = randomBytes(32).toString("hex");
-  challenges.set(challenge, { handle, expires: now + 60000 });
+  challenges.set(challenge, { handle, expires: now + 60000, session });
   res.json({ challenge });
+}
+
+router.post("/auth/pq/challenge", (req, res) => issueChallenge(req, res));
+
+// First-time migration only. A messaging key alone is never a login credential.
+const enrollmentWindow = 10 * 60_000;
+function enrollmentSession(req: AuthRequest): string | undefined {
+  const age = Date.now() - (req.sessionCreatedAt?.getTime() ?? 0);
+  if (!req.userId || age < 0 || age >= enrollmentWindow) return;
+  return hashSessionToken(req.headers.authorization!.slice(7));
+}
+
+router.post("/auth/enrollment/challenge", requireAuth, (req: AuthRequest, res) => {
+  const session = enrollmentSession(req);
+  if (!session) return void res.sendStatus(401);
+  issueChallenge(req, res, session);
+});
+
+router.post("/auth/enrollment", requireAuth, async (req: AuthRequest, res) => {
+  const { handle, challenge, publicKey, signature, messageProof } = req.body ?? {};
+  const session = enrollmentSession(req);
+  const pending = challenges.get(challenge);
+  challenges.delete(challenge);
+  const deny = () => { res.status(401).json({ error: "Could not verify this account and its original device." }); };
+  if (!session || !pending || pending.session !== session || pending.handle !== handle ||
+      pending.expires <= Date.now() || !req.user?.kemPublicKey || !req.user.dsaPublicKey ||
+      typeof publicKey !== "string" || publicKey.length !== 3456 ||
+      typeof signature !== "string" || signature.length !== 6172 ||
+      typeof messageProof !== "string" || messageProof.length !== 6172) return deny();
+
+  const user = req.user;
+  const pk = Buffer.from(publicKey, "base64");
+  // Older devices used unpadded base64url. Compare the bytes without rewriting records.
+  const kem = Buffer.from(req.user.kemPublicKey, "base64");
+  const dsa = Buffer.from(req.user.dsaPublicKey, "base64");
+  if (kem.length !== 1568 || dsa.length !== 2592 || pk.equals(dsa) ||
+      pk.toString("base64") !== publicKey) return deny();
+  const proof = Buffer.from(JSON.stringify(["grp.chat/enroll/v1", handle, challenge,
+    publicKey, kem.toString("base64"), dsa.toString("base64")]));
+  try {
+    if (!ml_dsa87.verify(Buffer.from(signature, "base64"), proof, pk) ||
+        !ml_dsa87.verify(Buffer.from(messageProof, "base64"), proof, dsa)) return deny();
+  } catch { return deny(); }
+
+  const credentialId = "ml-dsa-87:" + createHash("sha256").update(pk).digest("hex");
+  const passwordHash = await argon2.hash(randomBytes(32));
+  const code = serverLookupCode(handle);
+  const tokens = sessionTokenLookupValues(req.headers.authorization!.slice(7));
+  const added = await db.transaction(async tx => {
+    // Serialize first enrollment per account, then recheck the session, alias and
+    // exact bundle under lock. Never replace a credential, even a revoked one.
+    const [owner] = await tx.select({ id: usersTable.id }).from(usersTable)
+      .where(and(eq(usersTable.id, user.id), eq(usersTable.kemPublicKey, user.kemPublicKey!),
+        eq(usersTable.dsaPublicKey, user.dsaPublicKey!))).for("update");
+    if (!owner) return false;
+    const [active] = await tx.select({ id: sessionsTable.id }).from(sessionsTable)
+      .where(and(eq(sessionsTable.userId, owner.id), inArray(sessionsTable.token, tokens),
+        gt(sessionsTable.expiresAt, new Date()), gt(sessionsTable.createdAt, new Date(Date.now() - enrollmentWindow))))
+      .for("share");
+    const [alias] = await tx.select({ id: identityCodesTable.id }).from(identityCodesTable)
+      .where(and(eq(identityCodesTable.ownerUserId, owner.id), eq(identityCodesTable.code, code),
+        eq(identityCodesTable.kind, "alias"), eq(identityCodesTable.active, true),
+        isNull(identityCodesTable.expiresAt))).for("share");
+    const credentials = await tx.select({
+      credentialId: deviceCredentialsTable.credentialId, revoked: deviceCredentialsTable.revokedAt,
+    }).from(deviceCredentialsTable).where(eq(deviceCredentialsTable.userId, owner.id)).for("share");
+    if (!active || !alias || !credentials.some(c => !c.revoked) ||
+        credentials.some(c => c.credentialId?.startsWith("ml-dsa-87:")) ||
+        pending.expires <= Date.now() || !enrollmentSession(req)) return false;
+    const [inserted] = await tx.insert(deviceCredentialsTable).values({
+      userId: owner.id, authHandleHash: hashAuthHandle(generateAuthHandle()), passwordHash,
+      credentialId, credentialPublicKey: publicKey, label: "ML-DSA-87 device",
+    }).onConflictDoNothing().returning({ id: deviceCredentialsTable.id });
+    return !!inserted;
+  });
+  if (!added) return deny();
+  res.status(201).json({ ok: true });
 });
 
 router.post("/auth/pq/:action", async (req, res) => {
@@ -206,7 +283,7 @@ router.post("/auth/pq/:action", async (req, res) => {
   const pending = challenges.get(challenge);
   challenges.delete(challenge);
   const deny = () => { res.status(401).json({ error: "Device verification failed." }); };
-  if (!pending || pending.handle !== handle || pending.expires <= Date.now() ||
+  if (!pending || pending.session || pending.handle !== handle || pending.expires <= Date.now() ||
       (action !== "register" && action !== "login") ||
       typeof publicKey !== "string" || publicKey.length > 3500 ||
       typeof signature !== "string" || signature.length > 6200) return deny();

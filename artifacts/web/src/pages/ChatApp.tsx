@@ -93,7 +93,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 function sameBase64Bytes(a: string | null | undefined, b: Uint8Array | null): boolean {
-  return !!a && !!b && a === bytesToBase64(b);
+  return !!a && !!b && a.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "") === bytesToBase64(b).replace(/=+$/, "");
 }
 
 function base64ToBytes(value: string): Uint8Array {
@@ -3285,7 +3285,12 @@ export default function ChatApp() {
           return;
         }
         if (!sameBase64Bytes(me.kemPublicKey, keys.kemPublicKey) || !sameBase64Bytes(me.dsaPublicKey, keys.dsaPublicKey)) {
-          await uploadLocalKeys();
+          // Never publish a different bundle automatically on an existing account.
+          if (!me.kemPublicKey && !me.dsaPublicKey && liveMe?.id === me.id) {
+            await uploadLocalKeys();
+          } else {
+            setKeyRepairStatus({ ok: false, reason: "This browser’s keys differ from the account. Use your original device to read older messages. No keys were changed." });
+          }
         }
       } finally {
         clearBytes(keys.kemSecretKey);
@@ -3596,6 +3601,8 @@ export default function ChatApp() {
             >
               <Github className="w-5 h-5" />
             </a>
+            <button type="button" onClick={() => setLocation("/enroll")}
+              className="font-mono text-xs text-primary hover:underline">Set up login</button>
             <button
               onClick={() => logout.mutate()}
               className="inline-flex h-10 w-10 items-center justify-center border border-transparent text-muted-foreground hover:text-foreground hover:border-border hover:bg-accent/30 transition-colors"

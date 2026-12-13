@@ -187,6 +187,9 @@ export default function Login() {
           </form>
 
 
+          <Link href="/enroll" className="block mt-5 text-center font-mono text-xs text-primary hover:underline">
+            Existing account? Set up a device phrase
+          </Link>
           <div className="mt-6 pt-6 border-t border-border/50">
             <p className="font-mono text-xs text-muted-foreground text-center">
               No account?{" "}

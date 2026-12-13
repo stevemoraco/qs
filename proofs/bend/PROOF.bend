@@ -44,3 +44,12 @@ def L.denied_wipes(s, x):
 
 def L.reveal_possible(s, x):
   {==}
+
+def L.no_session_no_change(a, proofs, login):
+  {==}
+
+def L.no_proofs_no_change(a, login):
+  {==}
+
+def L.login_only(k, m, old, login):
+  {==}
