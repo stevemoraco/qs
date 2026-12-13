@@ -6,9 +6,9 @@ import { drizzle } from "drizzle-orm/pglite";
 import * as schema from "@workspace/db/schema";
 import { hashSessionToken } from "../artifacts/api-server/src/lib/session-token.ts";
 import { operations } from "../lib/auth-v2/operations.mjs";
-import { pool } from "../artifacts/api-server/src/routes/auth-v2-pool.mjs";
-import { join } from "../lib/auth-v2/core.mjs";
-import { serviceMessage, sign, random } from "../lib/auth-v2/protocol.mjs";
+import { productionV2 } from "../artifacts/api-server/src/routes/auth-v2-pool.mjs";
+import { bootstrapCustody } from "../lib/auth-v2/custody.mjs";
+import { random } from "../lib/auth-v2/protocol.mjs";
 import { chromium } from "playwright-core";
 import { PGlite } from "@electric-sql/pglite";
 import { createRequire } from "node:module";
@@ -23,7 +23,6 @@ import { authV2 } from "../artifacts/api-server/src/routes/auth-v2.mjs";
 import { engine, hash, hex, split, sizes } from "../lib/auth-v2/core.mjs";
 import {
   origin,
-  generate,
   ciphertextSize,
   signatureSize,
 } from "../lib/auth-v2/protocol.mjs";
@@ -91,19 +90,16 @@ try {
   await db.exec(sql);
   assert.throws(() => split(new Uint8Array(7245), [sizes[5][0]]));
   assert.throws(() => split(new Uint8Array(21632), [sizes[4][2]]));
-  const pq = await engine(wasm),
-    service = generate(pq);
-  const root = generate(pq, 3),
-    until = Buffer.alloc(8);
-  until.writeBigUInt64BE(BigInt(Date.now() + 3600000));
-  const pin = await hash(root.pub);
-  service.certificate = join(
-    root.pub,
-    service.pub,
-    until,
-    sign(pq, root.sk, await serviceMessage(service.pub, until)),
+  assert(
+    !Object.keys(process.env).some((k) =>
+      /^QS_V2_|^VITE_QS_SERVICE_SHA512$/.test(k),
+    ),
   );
-  const threaded = pool({ wasm, service, pin });
+  delete process.env.SESSION_SECRET;
+  process.env.DATABASE_URL = "postgres://isolated/" + crypto.randomUUID();
+  const pq = await engine(wasm);
+  const liveRouter = productionV2(db, requireAuth);
+  let service, stateKey, faultRouter;
   let fault, faultObserved;
   // Keep ciphertexts, signature bytes and transcript valid. Corrupt only
   // a single server-side shared secret, independently in either direction.
@@ -123,36 +119,42 @@ try {
     read("artifacts/api-server/src/app.ts").toString(),
     /app\.set\("trust proxy", 1\)/,
   );
-  const stateKey = random(32);
   app.set("trust proxy", 1);
   app.use(express.json());
   app.use("/api", legacyRoutes);
-  app.use(
-    "/api/auth/v2",
-    authV2({
-      db,
-      wasm,
-      stateKey,
-      run: (...args) =>
-        fault ? operations(instrumented, service)(...args) : threaded(...args),
-      service,
-
-      requireAuth,
-    }),
+  app.use("/api/auth/v2", (req, res, next) =>
+    (fault ? faultRouter : liveRouter)(req, res, next),
   );
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const local = "http://127.0.0.1:" + server.address().port;
+  const response = await fetch(local + "/api/auth/v2/bootstrap");
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const config = await response.json();
+  const saved = await db.transaction((tx) => bootstrapCustody(tx, pq));
+  ({ service, stateKey } = saved);
+  assert.deepEqual(config, {
+    rootSha512: hex(saved.pin),
+    leafSha512: hex(await hash(service.pub)),
+  });
+  faultRouter = authV2({
+    db,
+    wasm,
+    stateKey,
+    run: operations(instrumented, service),
+    service,
+    requireAuth,
+  });
+  console.log(
+    "PASS production bootstrap and encrypted reload without v2 environment settings",
+  );
   const stage = mkdtempSync(tmpdir() + "/qs-v2-ui-");
   execFileSync(
     "./node_modules/.bin/vite",
     ["build", "--mode", "auth-v2-stage", "--outDir", stage],
     {
       cwd: new URL("../artifacts/web/", import.meta.url),
-      env: {
-        ...process.env,
-        VITE_QS_SERVICE_SHA512: hex(pin),
-      },
       stdio: "ignore",
     },
   );
@@ -180,6 +182,12 @@ try {
           click,
           options.publicKey.allowCredentials?.length ?? 0,
         ]);
+        if (
+          method === "create" &&
+          options.publicKey.pubKeyCredParams.map((p) => p.alg).join() !==
+            "-8,-257,-7"
+        )
+          throw Error();
         const credential = await native(options);
         if (method === "create" && location.pathname === "/register")
           credential.getClientExtensionResults = () => ({
@@ -277,6 +285,12 @@ try {
     if (path.endsWith("/vault")) downloads++;
     if (req.method() === "GET") {
       const res = await fetch(local + path);
+      if (path.endsWith("/bootstrap") && change?.[0] === "bootstrap") {
+        changed = true;
+        return route.fulfill({
+          json: { ...config, [change[1]]: "0".repeat(128) },
+        });
+      }
       return route.fulfill({
         status: res.status,
         body: Buffer.from(await res.arrayBuffer()),
@@ -435,6 +449,35 @@ try {
   await page.evaluate(() => sessionStorage.clear());
   assert(await run("login"));
   assert.equal(downloads, 1);
+  // A valid chain and matching runtime fingerprints cannot override a saved root.
+  const swapPin = (replacement) =>
+    page.evaluate(
+      (value) =>
+        new Promise((resolve, reject) => {
+          const open = indexedDB.open("qs.auth.v2", 1);
+          open.onerror = () => reject(Error());
+          open.onsuccess = () => {
+            const db = open.result;
+            const tx = db.transaction("devices", "readwrite");
+            const store = tx.objectStore("devices");
+            const old = store.get("service-root");
+            store.put(value, "service-root");
+            tx.oncomplete = () => {
+              db.close();
+              resolve(old.result);
+            };
+            tx.onabort = () => reject(Error());
+          };
+        }),
+      replacement,
+    );
+  const otherRoot = "1".repeat(128);
+  assert.equal(await swapPin(otherRoot), config.rootSha512);
+  assert(!(await run("login")));
+  assert.equal(await swapPin(config.rootSha512), otherRoot);
+  console.log("PASS persistent root mismatch rejected without repinning");
+  for (const field of ["rootSha512", "leafSha512"])
+    assert(!(await run("login", ["bootstrap", field])));
   assert.equal(
     (
       await db.query(

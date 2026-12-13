@@ -81,7 +81,7 @@ async function crypt(key, data, aad, seal) {
         await crypto.subtle.decrypt(params, key, data.subarray(12)),
       );
 }
-async function vault(account, write) {
+async function vault(account, write, pinOnce = false) {
   const db = await new Promise((resolve, reject) => {
     const req = indexedDB.open("qs.auth.v2", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("devices");
@@ -92,7 +92,13 @@ async function vault(account, write) {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction("devices", write ? "readwrite" : "readonly");
       const store = tx.objectStore("devices");
-      const req = write ? store.put(write, account) : store.get(account);
+      const req =
+        write && !pinOnce ? store.put(write, account) : store.get(account);
+      if (pinOnce)
+        req.onsuccess = () => {
+          if (req.result === undefined) store.add(write, account);
+          else if (req.result !== write) tx.abort();
+        };
       tx.oncomplete = () => resolve(req.result);
       tx.onabort = () => reject(Error());
     });
@@ -150,10 +156,45 @@ async function existingRoot(prf, handle, id) {
     raw.fill(0);
   }
 }
+const publicRequest = {
+  redirect: "error",
+  cache: "no-store",
+  credentials: "omit",
+};
+function digest(s) {
+  check(typeof s === "string" && /^[0-9a-f]{128}$/.test(s));
+  return Uint8Array.from(s.match(/../g), (b) => parseInt(b, 16));
+}
+async function verifyService(pq, pin) {
+  let leafPin;
+  if (!pin) {
+    const res = await fetch("/api/auth/v2/bootstrap", publicRequest);
+    check(res.ok);
+    const config = await res.json();
+    pin = digest(config.rootSha512);
+    leafPin = digest(config.leafSha512);
+  }
+  const service = await certifiedService(
+    pq,
+    await bounded(
+      await fetch("/api/auth/v2/service.bin", publicRequest),
+      serviceSize,
+    ),
+    pin,
+  );
+  const actual = await hash(service);
+  if (leafPin) {
+    equal(actual, leafPin);
+    // Serialize first use across tabs. Only signed leaf rotations under this root are accepted.
+    await vault("service-root", hex(pin), true);
+  }
+  return { service, leafPin: leafPin ?? actual };
+}
 async function run(pq, input) {
   const { action, pin, authorization, prf } = input;
   const handle = exact(utf(input.handle), 64);
   const { key, request, slot, aad } = await deriveVault(prf, handle);
+  const { service, leafPin } = await verifyService(pq, pin);
   let blob = await vault(slot);
   if (action !== "login") {
     check(action === "register" || action === "enroll");
@@ -222,24 +263,12 @@ async function run(pq, input) {
     const m = await manifest(id, device, pub, root, generation);
     const hello = join(device, random(32));
     const challenge = await post("login/begin", hello);
-    const service = await certifiedService(
-      pq,
-      await bounded(
-        await fetch("/api/auth/v2/service.bin", {
-          redirect: "error",
-          cache: "no-store",
-          credentials: "omit",
-        }),
-        serviceSize,
-      ),
-      pin,
-    );
     const result = await respond(
       pq,
       { pub, sk: parts.slice(3, 3 + secretSizes.length) },
       m,
       service,
-      await hash(service),
+      leafPin,
       hello,
       challenge,
     );

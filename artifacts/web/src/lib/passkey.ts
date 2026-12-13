@@ -35,6 +35,8 @@ export async function passkey(
           pubKeyCredParams: [
             { type: "public-key", alg: -8 },
             { type: "public-key", alg: -257 },
+            // OS credential container only. Only PRF bytes enter QS-AUTH-v2.
+            { type: "public-key", alg: -7 },
           ],
           authenticatorSelection: {
             residentKey: "required",

@@ -34,11 +34,14 @@ export async function startExchange(
 ): Promise<string | Continuation> {
   const handle = identityDigest(name);
   const pinHex = import.meta.env.VITE_QS_SERVICE_SHA512;
-  if (location.origin !== "https://grp.chat" || !/^[a-f0-9]{128}$/.test(pinHex))
+  if (
+    location.origin !== "https://grp.chat" ||
+    (pinHex && !/^[a-f0-9]{128}$/.test(pinHex))
+  )
     throw Error();
-  const pin = Uint8Array.from(pinHex.match(/../g) as string[], (s) =>
-    parseInt(s, 16),
-  );
+  const pin = pinHex
+    ? Uint8Array.from(pinHex.match(/../g) as string[], (s) => parseInt(s, 16))
+    : undefined;
   let account: string = crypto.randomUUID(),
     messages: (Uint8Array | null)[] | undefined,
     authorization: string | null | undefined;
