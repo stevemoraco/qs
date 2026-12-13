@@ -1,0 +1,4 @@
+name = "shield"
+defaultTargets = ["Spec"]
+[[lean_lib]]
+name = "Spec"

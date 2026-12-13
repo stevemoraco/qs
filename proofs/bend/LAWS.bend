@@ -1,0 +1,103 @@
+import Base
+
+type Item is Data:
+  Cipher{}
+  Blinded{}
+  Private{}
+
+def relay(x: Item) -> Bool:
+  match x:
+    case Cipher{}: True{}
+    case Blinded{}: True{}
+    case Private{}: False{}
+
+# Private includes plaintext, keys, identities and raw media.
+law private_blocked:
+  {relay(Private{}) == False{} : Bool}
+
+law service_possible:
+  {Bool.and(relay(Cipher{}), relay(Blinded{})) == True{} : Bool}
+
+type Algorithm is Data:
+  PQ{}
+  Approved384{}
+  Forbidden256{}
+  Unknown{}
+
+def chain(xs: List<Algorithm>) -> Bool:
+  match xs:
+    case Nil{}: True{}
+    case Con{h, t}:
+      match h:
+        case PQ{}: chain(t)
+        case Approved384{}: chain(t)
+        case Forbidden256{}: False{}
+        case Unknown{}: False{}
+
+law forbidden_anywhere:
+  for prefix: List<Algorithm>
+  for suffix: List<Algorithm>
+  {chain(List.append(&1, Algorithm, prefix, Con{Forbidden256{}, suffix})) == False{} : Bool}
+
+# Trusted verifier inputs: signature and nonce validity, time window and pin equality.
+def admit(bound: Bool, fresh: Bool, pinned: Bool) -> Bool:
+  Bool.and(bound, Bool.and(fresh, pinned))
+
+law reject_stale:
+  for b: Bool
+  for p: Bool
+  {admit(b, False{}, p) == False{} : Bool}
+
+law reject_unpinned:
+  for b: Bool
+  for f: Bool
+  {admit(b, f, False{}) == False{} : Bool}
+
+law reject_unbound:
+  for f: Bool
+  for p: Bool
+  {admit(False{}, f, p) == False{} : Bool}
+
+law positive_attestation:
+  {admit(True{}, True{}, True{}) == True{} : Bool}
+
+type Display is Data:
+  Screen{visible: Bool, cell: Nat}
+
+type Stop is Data:
+  Release{}
+  Blur{}
+  Background{}
+  ExtraViewer{}
+  Lens{}
+  Capture{}
+  GuardLost{}
+  Expiry{}
+  Revoke{}
+
+type ActionQS is Data:
+  Hold{valid: Bool, value: Nat}
+  End{reason: Stop}
+
+def step(s: Display, e: ActionQS) -> Display:
+  match e:
+    case Hold{valid, value}:
+      match valid:
+        case True{}: Screen{True{}, value}
+        case False{}: Screen{False{}, 0n}
+    case End{reason}: Screen{False{}, 0n}
+
+law stop_wipes_each_cell:
+  for s: Display
+  for reason: Stop
+  {step(s, End{reason}) == Screen{False{}, 0n} : Display}
+
+law denied_wipes:
+  for s: Display
+  for x: Nat
+  {step(s, Hold{False{}, x}) == Screen{False{}, 0n} : Display}
+
+law reveal_possible:
+  for s: Display
+  for x: Nat
+  {step(s, Hold{True{}, x}) == Screen{True{}, x} : Display}
