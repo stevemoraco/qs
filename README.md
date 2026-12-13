@@ -23,7 +23,7 @@ The privacy features this project combines:
 
 ## Start Here
 
-- Use the live app: [quantumshield.co](https://quantumshield.co)
+- Use the live app: [grp.chat](https://grp.chat)
 - Read this README on GitHub: [github.com/stevemoraco/qs#quantumshield](https://github.com/stevemoraco/qs#quantumshield)
 - Install and use the app: [Using QuantumShield](https://github.com/stevemoraco/qs#using-quantumshield)
 - Review privacy protections: [Privacy Behavior](https://github.com/stevemoraco/qs#privacy-behavior)
@@ -36,13 +36,13 @@ The privacy features this project combines:
 
 QuantumShield has three supported surfaces:
 
-- `Web app`: Open [quantumshield.co](https://quantumshield.co) in a modern browser and sign in or request clearance.
-- `PWA`: Install [quantumshield.co](https://quantumshield.co) from Chrome, Edge, Safari, or a mobile browser so it launches from your home screen or app launcher.
+- `Web app`: Open [grp.chat](https://grp.chat) in a modern browser and sign in or request clearance.
+- `PWA`: Install [grp.chat](https://grp.chat) from Chrome, Edge, Safari, or a mobile browser so it launches from your home screen or app launcher.
 - `Expo mobile app`: Run the native Expo client from this monorepo for device testing and mobile privacy controls.
 
 All clients talk to the same API and use the same account system. Messages are encrypted client-side before they are sent. The server stores ciphertext, room metadata, push subscriptions, invite/alias code metadata, device-session records, and lead/account records, but not message plaintext.
 
-Account access works the same way across web, PWA, and Expo:
+Browser accounts and native device links use separate authentication paths.
 
 - Use a long, unique device phrase in the browser where you created the handle.
 - Use the same handle as your primary alias, then roll or disable it if it should stop working for login/discovery.
@@ -53,30 +53,29 @@ Account access works the same way across web, PWA, and Expo:
 
 Chrome or Edge on desktop:
 
-1. Open [quantumshield.co](https://quantumshield.co).
+1. Open [grp.chat](https://grp.chat).
 2. Use the install icon in the address bar, or open the browser menu and choose `Install app`.
 3. Launch QuantumShield from the installed app window.
 4. Choose a handle and a strong device phrase. Keep this browser profile.
 
 Chrome on Android:
 
-1. Open [quantumshield.co](https://quantumshield.co).
+1. Open [grp.chat](https://grp.chat).
 2. Open the browser menu and choose `Install app` or `Add to Home screen`.
 3. Open QuantumShield from the home screen.
-4. Allow notifications before account creation.
+4. Register with your device phrase.
 
 Safari on iPhone or iPad:
 
-1. Open [quantumshield.co](https://quantumshield.co) in Safari.
+1. Open [grp.chat](https://grp.chat) in Safari.
 2. Tap `Share`, then `Add to Home Screen`.
 3. Open QuantumShield from the home screen.
 4. Use the browser profile that registered the account.
 
-The web registration flow intentionally checks for installed-app mode and notification permission before creating an account. This is implemented in `artifacts/web/src/components/SignupGate.tsx`.
 
 ## Expo Mobile App
 
-The Expo app lives in `artifacts/mobile` and uses Expo Router. It is useful for native-device testing of chat, auth, push-adjacent flows, screenshot controls, and app-background behavior.
+The Expo app lives in `artifacts/mobile` and uses Expo Router. It is useful for native-device testing of chat, auth, screenshot controls, and app-background behavior.
 
 Run it locally:
 

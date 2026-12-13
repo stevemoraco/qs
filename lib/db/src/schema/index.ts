@@ -10,3 +10,4 @@ export * from "./leads";
 export * from "./identity_codes";
 export * from "./device_credentials";
 export * from "./error_logs";
+export * from "./plan_catalog";

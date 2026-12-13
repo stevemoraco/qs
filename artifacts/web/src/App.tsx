@@ -4,6 +4,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { getDsaPublicKey, getKemPublicKey, isAuthenticated } from "@/lib/auth";
 import Landing from "@/pages/Landing";
+import Subscription from "@/pages/Subscription";
 import Login from "@/pages/Login";
 import Register from "@/pages/Register";
 import ChatApp from "@/pages/ChatApp";
@@ -32,6 +33,8 @@ function Router() {
   return (
     <Switch>
       <Route path="/" component={Landing} />
+      <Route path="/checkout">{() => <Subscription />}</Route>
+      <Route path="/terms">{() => <Subscription terms />}</Route>
       <Route path="/login" component={Login} />
       <Route path="/register" component={Register} />
       <Route path="/app">

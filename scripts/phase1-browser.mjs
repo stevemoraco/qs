@@ -183,6 +183,15 @@ try {
   assert.ok(await canvas.evaluate(c => c.hidden && !c.width));
   await test("button-unlock-privacy-shield").waitFor();
   console.log("ok - screenshot shortcut clears the display and locks chat");
+  stage = "billing disclosure";
+  await page.goto("https://shield.invalid/checkout");
+  await page.getByText("ALL SALES FINAL · NO REFUNDS").waitFor();
+  assert.ok(await page.getByRole("radio", { name: /997/ }).isChecked());
+  await page.getByRole("radio", { name: /99\/month/ }).check();
+  await page.getByRole("link", { name: "Subscription terms of service" }).click();
+  await page.getByText("ALL SALES FINAL · NO REFUNDS").waitFor();
+  assert.equal(await page.locator("form").count(), 0);
+  console.log("ok - annual default, monthly selection and final-sale disclosure on both pages");
   assert.deepEqual(failures, []);
 } catch (err) {
   console.error(err.name, err.stack?.match(/phase1-browser.mjs:\d+/)?.[0]);
