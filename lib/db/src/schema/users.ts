@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { boolean, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
@@ -8,6 +8,7 @@ export const usersTable = pgTable("users", {
   authHandleHash: text("auth_handle_hash").notNull().unique(),
   passwordHash: text("password_hash").notNull(),
   displayName: text("display_name"),
+  cameraGuardDefault: boolean("camera_guard_default").notNull().default(false),
   avatarColor: text("avatar_color"),
   kemPublicKey: text("kem_public_key"),
   dsaPublicKey: text("dsa_public_key"),

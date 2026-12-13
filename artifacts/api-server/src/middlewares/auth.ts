@@ -11,6 +11,7 @@ export interface AuthRequest extends Request {
   user?: {
     id: string;
     username: string;
+    cameraGuardDefault: boolean;
     displayName: string | null;
     avatarColor: string | null;
     kemPublicKey: string | null;

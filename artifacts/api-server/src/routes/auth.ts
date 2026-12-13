@@ -445,9 +445,20 @@ router.post("/auth/link-device", async (req, res) => {
   res.status(201).json(authUser(linkedUser, authHandle, token));
 });
 
+router.patch("/auth/me", requireAuth, async (req: AuthRequest, res) => {
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== "boolean") {
+    res.sendStatus(400);
+    return;
+  }
+  await db.update(usersTable).set({ cameraGuardDefault: enabled }).where(eq(usersTable.id, req.userId!));
+  res.sendStatus(204);
+});
+
 router.get("/auth/me", requireAuth, async (req: AuthRequest, res) => {
   const u = req.user!;
   res.json({
+    cameraGuardDefault: u.cameraGuardDefault,
     id: u.id,
     username: "sealed",
     primaryCode: null,

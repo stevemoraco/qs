@@ -85,6 +85,9 @@ router.get("/rooms", requireAuth, async (req: AuthRequest, res) => {
       ttlSeconds: room.ttlSeconds,
       ttlMode: room.ttlMode,
       deliveryFuzzSeconds: room.deliveryFuzzSeconds,
+      blindNames: room.blindNames,
+      holdToReveal: room.holdToReveal,
+      guardMinutes: room.guardMinutes,
       decayMode: room.decayMode,
       lastMessageAt: room.lastMessageAt,
       createdAt: room.createdAt,
@@ -107,6 +110,10 @@ router.post("/rooms", requireAuth, async (req: AuthRequest, res) => {
     res.status(400).json({ error: "Invalid TTL or delivery fuzz window" });
     return;
   }
+  if (parse.data.guardMinutes !== undefined && !Number.isInteger(parse.data.guardMinutes)) {
+    res.status(400).json({ error: "Choose a whole number of minutes" });
+    return;
+  }
   const effectiveTtl = ttlSeconds === undefined ? DEFAULT_ROOM_TTL_SECONDS : ttlSeconds;
   const effectiveTtlMode = ttlMode ?? DEFAULT_ROOM_TTL_MODE;
   const effectiveDeliveryFuzz = deliveryFuzzSeconds ?? DEFAULT_DELIVERY_FUZZ_SECONDS;
@@ -126,7 +133,10 @@ router.post("/rooms", requireAuth, async (req: AuthRequest, res) => {
       ttlSeconds: effectiveTtl,
       ttlMode: effectiveTtlMode,
       deliveryFuzzSeconds: effectiveDeliveryFuzz,
-      decayMode: effectiveDecayMode,
+      decayMode: effectiveTtl === null ? "standard" : effectiveDecayMode,
+      blindNames: parse.data.blindNames,
+      holdToReveal: parse.data.holdToReveal,
+      guardMinutes: parse.data.guardMinutes ?? (req.user?.cameraGuardDefault ? -1 : 0),
     })
     .returning();
 
@@ -147,6 +157,9 @@ router.post("/rooms", requireAuth, async (req: AuthRequest, res) => {
     ttlSeconds: room.ttlSeconds,
     ttlMode: room.ttlMode,
     deliveryFuzzSeconds: room.deliveryFuzzSeconds,
+    blindNames: room.blindNames,
+    holdToReveal: room.holdToReveal,
+    guardMinutes: room.guardMinutes,
     decayMode: room.decayMode,
     lastMessageAt: room.lastMessageAt,
     createdAt: room.createdAt,
@@ -198,6 +211,9 @@ router.get("/rooms/:roomId", requireAuth, async (req: AuthRequest, res) => {
     ttlSeconds: room.ttlSeconds,
     ttlMode: room.ttlMode,
     deliveryFuzzSeconds: room.deliveryFuzzSeconds,
+    blindNames: room.blindNames,
+    holdToReveal: room.holdToReveal,
+    guardMinutes: room.guardMinutes,
     decayMode: room.decayMode,
     lastMessageAt: room.lastMessageAt,
     createdAt: room.createdAt,
