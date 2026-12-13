@@ -262,10 +262,10 @@ async function main(): Promise<void> {
 
     console.log("ok - live API encrypted send/decrypt works for sender second device and recipient");
   } finally {
-    if (createdRoomIds.length > 0) {
+    if (process.env.QS_KEEP_SYNTHETIC_ROWS !== "1" && createdRoomIds.length > 0) {
       await db.delete(roomsTable).where(inArray(roomsTable.id, createdRoomIds));
     }
-    if (createdUserIds.length > 0) {
+    if (process.env.QS_KEEP_SYNTHETIC_ROWS !== "1" && createdUserIds.length > 0) {
       await db.delete(usersTable).where(inArray(usersTable.id, createdUserIds));
     }
     await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));

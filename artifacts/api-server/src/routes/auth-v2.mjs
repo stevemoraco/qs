@@ -1,6 +1,7 @@
 // Staging only. The service keys and the fresh owner middleware must be
 // provisioned explicitly. Never mint a v1 bearer session here.
 import express from "express";
+import { createHash } from "node:crypto";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import {
   begin,
@@ -90,7 +91,7 @@ export function authV2({ pq, service, db, requireAuth, limit }) {
       const r = await db.query(
         `WITH owner AS (
       SELECT user_id FROM device_credentials
-      WHERE user_id=$1 AND credential_public_key=$2 AND credential_id LIKE 'ml-dsa-87:%'
+      WHERE user_id=$1 AND credential_public_key=$2 AND credential_id=$7
         AND revoked_at IS NULL AND NOT EXISTS (SELECT FROM auth_v2_policy WHERE account=$1)
       FOR UPDATE
     ), saved AS (
@@ -104,6 +105,7 @@ export function authV2({ pq, service, db, requireAuth, limit }) {
           pub,
           device,
           certificate,
+          "ml-dsa-87:" + createHash("sha256").update(legacy).digest("hex"),
         ],
       );
       check(r.rows.length === 1);

@@ -19,8 +19,29 @@ import {
   secretSizes,
   origin,
   publicSize,
+  signatureSize,
+  ciphertextSize,
 } from "../../../../lib/auth-v2/protocol.mjs";
 
+async function bounded(res, size) {
+  check(res.ok && res.body);
+  const reader = res.body.getReader();
+  const out = new Uint8Array(size);
+  let p = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      check(p + value.length <= size);
+      out.set(value, p);
+      p += value.length;
+    }
+    check(p === size);
+    return out;
+  } finally {
+    await reader.cancel();
+  }
+}
 async function post(path, body, authorization) {
   const headers = { "Content-Type": "application/octet-stream" };
   if (authorization) headers.Authorization = "Bearer " + authorization;
@@ -32,8 +53,10 @@ async function post(path, body, authorization) {
     cache: "no-store",
     redirect: "error",
   });
-  check(res.ok);
-  return new Uint8Array(await res.arrayBuffer());
+  return bounded(
+    res,
+    path === "login/begin" ? 72 + ciphertextSize + signatureSize : 64,
+  );
 }
 async function wrapKey(phrase, salt, prf) {
   check(phrase.length >= 16);
@@ -200,15 +223,12 @@ async function run(pq, input) {
       pq,
       { pub, sk: split(raw, secretSizes) },
       m,
-      exact(
-        new Uint8Array(
-          await (
-            await fetch("/auth-v2/service.bin", {
-              redirect: "error",
-              cache: "force-cache",
-            })
-          ).arrayBuffer(),
-        ),
+      await bounded(
+        await fetch("/auth-v2/service.bin", {
+          redirect: "error",
+          cache: "force-cache",
+          credentials: "omit",
+        }),
         publicSize,
       ),
       pin,
@@ -234,7 +254,15 @@ self.onmessage = async ({ data }) => {
   let pq;
   try {
     check(location.origin === origin);
-    pq = await engine(await (await fetch("/auth-v2/core.wasm")).arrayBuffer());
+    pq = await engine(
+      await bounded(
+        await fetch("/auth-v2/core.wasm", {
+          redirect: "error",
+          credentials: "omit",
+        }),
+        162079,
+      ),
+    );
     await run(pq, data);
     self.postMessage(true);
   } catch {

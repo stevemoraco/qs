@@ -1,3 +1,8 @@
+import { mock } from "node:test";
+import { drizzle } from "drizzle-orm/pglite";
+import * as schema from "@workspace/db/schema";
+import { hashSessionToken } from "../artifacts/api-server/src/lib/session-token.ts";
+import { consumeRateLimit } from "../artifacts/api-server/src/lib/rate-limit.ts";
 import { chromium } from "playwright-core";
 import { PGlite } from "@electric-sql/pglite";
 import { createRequire } from "node:module";
@@ -35,18 +40,46 @@ const legacy = ml_dsa87.keygen(
 );
 const account = crypto.randomUUID();
 const db = new PGlite();
+mock.module("@workspace/db", {
+  exports: { ...schema, db: drizzle(db, { schema }) },
+});
+const { requireAuth } =
+  await import("../artifacts/api-server/src/middlewares/auth.ts");
+const { default: legacyRoutes } =
+  await import("../artifacts/api-server/src/routes/auth.ts");
+const owner = crypto.randomUUID();
 const app = express();
 let browser, server;
 try {
-  await db.exec(
-    "CREATE TABLE users(id uuid PRIMARY KEY);CREATE TABLE device_credentials(user_id uuid,credential_public_key text,credential_id text,revoked_at timestamptz)",
+  await db.exec(`
+    CREATE TABLE users (id uuid PRIMARY KEY, username text, auth_handle_hash text, password_hash text,
+      display_name text, avatar_color text, kem_public_key text, dsa_public_key text,
+      camera_guard_default boolean DEFAULT false, created_at timestamptz DEFAULT now());
+    CREATE TABLE sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, token text,
+      created_at timestamptz DEFAULT now(), expires_at timestamptz);
+    CREATE TABLE identity_codes (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), owner_user_id uuid,
+      code text UNIQUE, kind text DEFAULT 'alias', visibility_scope text, active boolean DEFAULT true,
+      max_uses integer, use_count integer, allowed_codes jsonb, expires_at timestamptz,
+      rolled_at timestamptz, created_at timestamptz, updated_at timestamptz);
+    CREATE TABLE device_credentials (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid,
+      auth_handle_hash text UNIQUE, password_hash text, credential_id text UNIQUE, credential_public_key text,
+      credential_counter integer, credential_transports jsonb, label text, linked_by_code text,
+      revoked_at timestamptz, created_at timestamptz DEFAULT now());
+  `);
+  await db.query("INSERT INTO users(id) VALUES ($1)", [account]);
+  await db.query(
+    "INSERT INTO sessions(user_id,token,expires_at) VALUES($1,$2,now()+interval '1 hour')",
+    [account, hashSessionToken(owner)],
   );
-  await db.query("INSERT INTO users VALUES ($1)", [account]);
-  await db.query("INSERT INTO device_credentials VALUES ($1,$2,$3,NULL)", [
-    account,
-    Buffer.from(legacy.publicKey).toString("base64"),
-    "ml-dsa-87:fixture",
-  ]);
+  await db.query(
+    "INSERT INTO device_credentials(user_id,credential_public_key,credential_id,revoked_at) VALUES ($1,$2,$3,NULL)",
+    [
+      account,
+      Buffer.from(legacy.publicKey).toString("base64"),
+      "ml-dsa-87:" +
+        createHash("sha256").update(legacy.publicKey).digest("hex"),
+    ],
+  );
   const sql = read("lib/db/migrations/manual/20261213_auth_v2.sql").toString();
   await db.exec(sql);
   await db.exec(sql);
@@ -54,19 +87,30 @@ try {
   assert.throws(() => split(new Uint8Array(21632), [sizes[4][2]]));
   const pq = await engine(wasm),
     service = generate(pq);
-  // Exercise the real binary router behind a synthetic owner boundary.
+  let fault, faultObserved;
+  // Keep ciphertexts, signature bytes and transcript valid. Corrupt only
+  // a single server-side shared secret, independently in either direction.
+  const instrumented = { ...pq };
+  for (const method of ["enc", "dec"]) {
+    instrumented[method] = (i, ...args) => {
+      const out = pq[method](i, ...args);
+      if (fault?.[0] === method && fault[1] === i) {
+        const secret = method === "enc" ? out[1] : out;
+        secret[0] ^= 1;
+        faultObserved = true;
+      }
+      return out;
+    };
+  }
+  app.use("/api", legacyRoutes);
   app.use(
     "/api/auth/v2",
     authV2({
       db,
-      pq,
+      pq: instrumented,
       service,
-      limit: () => true,
-      requireAuth(req, res, next) {
-        req.userId = account;
-        req.sessionCreatedAt = new Date();
-        next();
-      },
+      limit: (ip) => consumeRateLimit("test-v2:" + ip, 90, 60000, 60000),
+      requireAuth,
     }),
   );
   server = app.listen(0, "127.0.0.1");
@@ -96,12 +140,16 @@ try {
     executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome",
   });
   const page = await browser.newPage({ serviceWorkers: "block" });
-  let change, last, changed;
-  const post = (path, body) =>
+  let change, last, changed, finishStatus;
+  const post = (path, body, authorization) =>
     fetch(local + path, {
       method: "POST",
       body,
-      headers: { origin, "Content-Type": "application/octet-stream" },
+      headers: {
+        origin,
+        ...(authorization ? { authorization } : {}),
+        "Content-Type": "application/octet-stream",
+      },
     });
   await page.route("**/*", async (route) => {
     const req = route.request(),
@@ -117,8 +165,16 @@ try {
       return route.fulfill({ path: stage + "/index.html" });
     if (/^\/assets\/[a-zA-Z0-9_.-]+$/.test(path))
       return route.fulfill({ path: stage + path });
-    if (path === "/api/auth/me")
-      return route.fulfill({ json: { id: account } });
+    if (path === "/api/auth/me") {
+      const me = await fetch(local + path, {
+        headers: { authorization: req.headers().authorization },
+      });
+      return route.fulfill({
+        status: me.status,
+        body: await me.text(),
+        contentType: "application/json",
+      });
+    }
     if (assets.has(path))
       return route.fulfill({
         contentType: path.endsWith(".mjs")
@@ -135,7 +191,8 @@ try {
         changed = true;
       }
     }
-    const res = await post(path, body);
+    const res = await post(path, body, req.headers().authorization);
+    if (path.endsWith("/finish")) finishStatus = res.status;
     const data = Buffer.from(await res.arrayBuffer());
     if (res.ok && path.endsWith("/" + change?.[0])) {
       data[change[1]] ^= 1;
@@ -160,17 +217,19 @@ try {
     .update("quantumshield-identity-v1:fixture")
     .digest("hex");
   await page.evaluate(
-    ({ handle, salt }) => {
-      sessionStorage.setItem("qs_token", crypto.randomUUID());
+    ({ handle, salt, owner }) => {
+      sessionStorage.setItem("qs_token", owner);
       localStorage.setItem("qs.auth.v1." + handle, salt);
     },
-    { handle, salt: Buffer.from(salt).toString("base64") },
+    { handle, owner, salt: Buffer.from(salt).toString("base64") },
   );
   async function run(action, mutation) {
     change = mutation;
     changed = false;
     const start = performance.now();
-    await page.goto(origin + "/" + action);
+    finishStatus = undefined;
+    if (page.url() !== origin + "/" + action)
+      await page.goto(origin + "/" + action);
     await page.locator("input[name=handle]").fill("fixture");
     await page
       .locator("input[name=phrase]")
@@ -184,9 +243,10 @@ try {
       .waitFor({ timeout: 90000 });
     const ok = !(await status.innerText()).includes("failed");
     if (mutation) assert(changed);
+    if (mutation?.[0] === "request" || fault) assert.equal(finishStatus, 401);
     console.log(
       action,
-      mutation || "valid",
+      mutation || fault || "unchanged",
       ok,
       Math.round(performance.now() - start),
       "ms",
@@ -218,6 +278,14 @@ try {
     false,
   );
   assert.equal(await run("login", ["finish", 0]), false);
+  for (const method of ["enc", "dec"])
+    for (let i = 3; i < 7; i++) {
+      fault = [method, i];
+      faultObserved = false;
+      assert.equal(await run("login"), false);
+      assert(faultObserved);
+      fault = undefined;
+    }
   assert(await run("login"));
   await db.exec(
     "INSERT INTO auth_v2_policy SELECT account,2,generation FROM auth_v2_manifests",
