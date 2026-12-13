@@ -1,6 +1,6 @@
 # QuantumShield
 
-QuantumShield is a post-quantum encrypted chat platform available at [quantumshield.co](https://quantumshield.co). It runs as a browser app, an installable PWA, and an Expo mobile app against the same Express API, OpenAPI clients, and PostgreSQL/Drizzle data layer.
+QuantumShield is an experimental encrypted chat client for [grp.chat](https://grp.chat/). This branch is undergoing a rebuild. Do not use it for sensitive messages.
 
 ## Privacy Stack
 
@@ -10,7 +10,7 @@ The privacy features this project combines:
 
 | Icon | Feature | What it does |
 | --- | --- | --- |
-| Camera | Front-camera recording-device detection | The web client uses the selfie camera with an on-device detector for phones, laptops, tablets, cameras, and webcams near the screen. The Expo app keeps a front-camera sentinel live and reports scan state. |
+| Camera | Optional camera guard | On-device warning signals can miss captures and extra viewers. |
 | Hold | One-at-a-time plaintext reveal | Messages stay encrypted in the UI until hover, tap, press, or hold reveal. Only one message is plaintext at a time, and it clears on release, blur, scroll, or background. |
 | Mask | Codenamed people and rooms | Usernames, account names, and room names are hidden behind per-session codenames until hold-revealed. |
 | Decay | Timed key expiry | TTL message keys are purged locally after expiry, and the API wipes expired wrapped key envelopes while retaining ciphertext. Without a usable key path, the message becomes unrecoverable noise. |
@@ -18,7 +18,7 @@ The privacy features this project combines:
 | Screen | Screenshot and print friction | The web client reacts to PrintScreen and print lifecycle events. Expo requests platform screen-capture prevention and warns on screenshot events where supported. |
 | Key | Device-local identity keys | Post-quantum identity keys are generated locally during account creation. Private keys are not uploaded to the API. |
 | Code | Rollable handles and invite codes | Users claim a globally unique handle and can mint invite codes with visibility scopes, use limits, allow lists, expirations, and roll/disable controls. |
-| Passkey | Durable handle plus passkey login | Login shows only the user-created handle. The browser opens Face ID, Touch ID, Windows Hello, or the platform password manager to create or unlock the passkey. |
+| Login | Browser-bound device phrase | A separate ML-DSA-87 key signs a single-use challenge. |
 | Session | Rotating device sessions | Each successful login issues a fresh bearer session, and logout deletes only that session. Handles can be disabled or rolled without reusing old names. |
 
 ## Start Here
@@ -44,9 +44,9 @@ All clients talk to the same API and use the same account system. Messages are e
 
 Account access works the same way across web, PWA, and Expo:
 
-- Create a permanent handle while the browser creates a passkey and post-quantum identity keys are generated locally.
+- Use a long, unique device phrase in the browser where you created the handle.
 - Use the same handle as your primary alias, then roll or disable it if it should stop working for login/discovery.
-- Return from any browser or device with the handle plus its synced passkey. The API verifies the active handle and WebAuthn assertion before issuing a session.
+- Keep the original browser profile. Losing its local salt or your phrase can lock you out.
 - Use invite codes to link trusted devices or control who can discover and join you.
 
 ## PWA Install
@@ -56,8 +56,7 @@ Chrome or Edge on desktop:
 1. Open [quantumshield.co](https://quantumshield.co).
 2. Use the install icon in the address bar, or open the browser menu and choose `Install app`.
 3. Launch QuantumShield from the installed app window.
-4. Allow notifications when prompted so encrypted push alerts can be registered.
-5. Create a handle; the browser creates a passkey and post-quantum identity keys are generated locally on that device.
+4. Choose a handle and a strong device phrase. Keep this browser profile.
 
 Chrome on Android:
 
@@ -71,7 +70,7 @@ Safari on iPhone or iPad:
 1. Open [quantumshield.co](https://quantumshield.co) in Safari.
 2. Tap `Share`, then `Add to Home Screen`.
 3. Open QuantumShield from the home screen.
-4. Enable notifications if the browser and OS version support web push.
+4. Use the browser profile that registered the account.
 
 The web registration flow intentionally checks for installed-app mode and notification permission before creating an account. This is implemented in `artifacts/web/src/components/SignupGate.tsx`.
 
@@ -96,7 +95,7 @@ Mobile behavior to know:
 - Backgrounding the app clears any currently revealed plaintext.
 - `expo-screen-capture` attempts to prevent screen capture for the chat screen where the platform supports it.
 - If a screenshot event is reported, the app shows a warning banner.
-- Web/PWA login requires the account handle plus the synced passkey, so cleared browser storage does not prevent sign-in.
+- Existing platform credentials need a separate migration. Web Push has been retired.
 - Alias and invite code behavior matches the web/PWA API: codes can be scoped, limited, expired, and rolled.
 
 ## Privacy Behavior
@@ -110,7 +109,7 @@ Web chat behavior:
 - Individual room contents blur when the tab/window is hidden or blurred.
 - Any revealed message plaintext is cleared on blur, tab hide, pointer release, pointer cancel, pointer leave, or message-list scroll.
 - Messages use `Encrypted - hold to reveal`; plaintext is held in transient React state only while the interaction is active.
-- The web app attempts on-device camera scanning in chat using the selfie camera and local model pipeline. If the model or camera is unavailable, the UI reports that scanning is offline.
+- Camera processing is opt-in. Detection is heuristic and limited by browser support.
 
 Expo mobile behavior:
 
@@ -126,7 +125,7 @@ Identity and access behavior:
 - Registration creates an internal opaque account identifier and a required user-created handle stored as an alias code.
 - Handles, aliases, and invite codes support visibility scopes, max-use limits, allow lists, expirations, active/inactive state, and roll timestamps.
 - Search only returns active, public, non-expired identity codes.
-- Web/PWA passkeys are verified with WebAuthn. Legacy device-link passcodes are still argon2 hashed, and login is rate-limited by handle and client address.
+- The new device login is experimental. Mobile and legacy device credentials need separate qualification.
 - Session records are created on login and removed on logout.
 
 ## Status

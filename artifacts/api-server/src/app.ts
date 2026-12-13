@@ -3,7 +3,6 @@ import cors from "cors";
 import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
-import { startPushNotificationWorker } from "./routes/push";
 import { recordErrorLog } from "./lib/error-log";
 
 const app: Express = express();
@@ -120,8 +119,5 @@ const apiErrorHandler: ErrorRequestHandler = (err, req, res, _next) => {
 
 app.use("/api", apiErrorHandler);
 
-if (process.env["QS_DISABLE_BACKGROUND_WORKERS"] !== "1") {
-  startPushNotificationWorker();
-}
 
 export default app;

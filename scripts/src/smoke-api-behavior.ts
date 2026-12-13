@@ -23,8 +23,7 @@ function report(checks: Check[]): void {
   }
 }
 
-const [pushRoute, roomsRoute, messagesRoute, authRoute, keysRoute] = await Promise.all([
-  readFile(path.join(root, "artifacts/api-server/src/routes/push.ts"), "utf8"),
+const [roomsRoute, messagesRoute, authRoute, keysRoute] = await Promise.all([
   readFile(path.join(root, "artifacts/api-server/src/routes/rooms.ts"), "utf8"),
   readFile(path.join(root, "artifacts/api-server/src/routes/messages.ts"), "utf8"),
   readFile(path.join(root, "artifacts/api-server/src/routes/auth.ts"), "utf8"),
@@ -33,23 +32,8 @@ const [pushRoute, roomsRoute, messagesRoute, authRoute, keysRoute] = await Promi
 
 const checks: Check[] = [
   {
-    name: "push subscribe rejects arbitrary endpoints before persistence",
-    pass:
-      includesAll(pushRoute, [
-        "function isValidPushEndpoint",
-        "url.protocol !== \"https:\"",
-        "PUSH_HOST_PATTERNS.some",
-        "Endpoint is not a recognized Web Push service",
-      ]) &&
-      pushRoute.indexOf("!isValidPushEndpoint(endpoint)") < pushRoute.indexOf("db.insert(pushSubscriptionsTable)"),
-  },
-  {
-    name: "push delivery removes expired subscriptions",
-    pass: includesAll(pushRoute, [
-      "statusCode === 404 || statusCode === 410",
-      "db.delete(pushSubscriptionsTable)",
-      "Deleted expired push subscription",
-    ]),
+    name: "message routes do not dispatch notifications or capture telemetry",
+    pass: !/notifyUser|enqueuePushNotification|privacy-debug|privacy-alert/.test(messagesRoute),
   },
   {
     name: "room creation rejects after-send fuzz windows that outlive TTL",
@@ -103,19 +87,17 @@ const checks: Check[] = [
     ]),
   },
   {
-    name: "passkey handle recovery avoids account enumeration and expired handles",
+    name: "device login consumes a fresh challenge and checks an active credential",
     pass: includesAll(authRoute, [
-      "genericPasskeyError",
-      "!handleState.active || (handleState.expiresAt && handleState.expiresAt <= new Date())",
-      "allowCredentials.length === 0",
-      "Passkey challenge expired. Try again.",
+      "challenges.delete(challenge)", "pending.expires <= Date.now()", "ml_dsa87.verify",
+      "eq(identityCodesTable.active, true)", "isNull(deviceCredentialsTable.revokedAt)",
       "or(isNull(identityCodesTable.expiresAt), gt(identityCodesTable.expiresAt, new Date()))",
     ]),
   },
   {
     name: "API responses and generated client bypass browser caching",
     pass: includesAll(authRoute, [
-      "genericPasskeyError",
+      "/auth/pq/challenge",
     ]) && includesAll(await readFile(path.join(root, "artifacts/api-server/src/app.ts"), "utf8"), [
       "app.disable(\"etag\")",
       "Cache-Control",

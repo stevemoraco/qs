@@ -125,13 +125,8 @@ const checks: Check[] = [
     ]),
   },
   {
-    name: "push subscription client rejects missing browser support and invalid VAPID keys",
-    pass: has(pwaLib, [
-      "Service workers are not supported in this browser.",
-      "Push notifications are not supported in this browser.",
-      "isLikelyP256PublicKey",
-      "Server push key is invalid",
-    ]),
+    name: "browser never subscribes to push",
+    pass: !/pushManager|applicationServerKey/.test(pwaLib),
   },
 ];
 

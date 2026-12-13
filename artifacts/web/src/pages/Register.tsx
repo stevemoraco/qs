@@ -1,16 +1,15 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, Redirect, useLocation } from "wouter";
 import { Shield, AlertCircle, CheckCircle, Loader } from "lucide-react";
 import { usePostKeysUpload } from "@workspace/api-client-react";
 import {
   isAuthenticated,
-  registerWithPasskey,
+  authenticateDevice,
   setAuthHandle,
   setLastHandle,
   setToken,
   storeKeyPair,
 } from "@/lib/auth";
-import { ensurePushSubscription } from "@/lib/pwa";
 import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 
@@ -39,30 +38,12 @@ type GenerationStep =
 
 export default function Register() {
   const [, setLocation] = useLocation();
-  const [leadEmail, setLeadEmail] = useState("");
+  const [phrase, setPhrase] = useState("");
   const [handle, setHandle] = useState("");
   const [error, setError] = useState("");
   const [step, setStep] = useState<GenerationStep>("idle");
 
   const uploadKeys = usePostKeysUpload();
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const email = params.get("email") ?? "";
-    let savedEmail = "";
-
-    try {
-      const saved = localStorage.getItem("qs_invite_profile");
-      if (saved) {
-        const parsed = JSON.parse(saved) as { name?: unknown; email?: unknown };
-        if (typeof parsed.email === "string") savedEmail = parsed.email;
-      }
-    } catch {
-      // Ignore malformed local invite state.
-    }
-
-    if (email || savedEmail) setLeadEmail(email || savedEmail);
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,11 +67,8 @@ export default function Register() {
     let token: string;
     try {
       setStep("submitting");
-      const authData = await registerWithPasskey({
-        handle: normalizedHandle,
-        kemPublicKey: kemPkB64,
-        dsaPublicKey: dsaPkB64,
-        leadEmail: leadEmail || undefined,
+      const authData = await authenticateDevice(normalizedHandle, phrase, {
+        kemPublicKey: kemPkB64, dsaPublicKey: dsaPkB64,
       });
       token = authData.token;
       storeKeyPair(kem.secretKey, kem.publicKey, dsa.secretKey, dsa.publicKey);
@@ -119,8 +97,7 @@ export default function Register() {
       return;
     }
 
-    // Best-effort push subscription — relinks this browser endpoint to the new account.
-    await ensurePushSubscription(token);
+
 
     setStep("done");
     setLocation("/app");
@@ -156,7 +133,7 @@ export default function Register() {
           <div className="mb-8">
             <h1 className="font-mono font-bold text-xl tracking-tight">CREATE HANDLE</h1>
             <p className="font-mono text-xs text-muted-foreground mt-2">
-              Choose a permanent account handle. Face ID or your password manager creates the passkey.
+              Choose a handle and a long, unique device phrase. You need both and this browser to sign in.
             </p>
           </div>
 
@@ -179,6 +156,11 @@ export default function Register() {
               />
             </div>
 
+            <label className="block font-mono text-xs text-muted-foreground">DEVICE PHRASE · 16+ CHARACTERS
+              <input type="password" required minLength={16} autoComplete="new-password"
+                value={phrase} onChange={e => setPhrase(e.target.value)}
+                className="mt-2 w-full bg-background border border-border px-3 py-2.5 text-foreground" />
+            </label>
             {error && (
               <div className="flex items-center gap-2 text-destructive border border-destructive/30 bg-destructive/10 px-3 py-2" data-testid="text-error">
                 <AlertCircle className="w-4 h-4 flex-shrink-0" />
@@ -217,7 +199,7 @@ export default function Register() {
           {[
             "ML-KEM-1024 keys generated in your browser",
             "ML-DSA-87 identity keys generated locally",
-            "A synced passkey can recover access if browser storage clears",
+            "Clearing this browser’s storage can permanently lock you out",
           ].map((note) => (
             <div key={note} className="flex items-center gap-2">
               <CheckCircle className="w-3 h-3 text-primary flex-shrink-0" />

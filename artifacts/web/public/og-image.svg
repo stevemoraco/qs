@@ -78,7 +78,7 @@
     <g transform="translate(276 76)">
       <rect x="0" y="0" width="236" height="58" fill="#071426" stroke="#1e3a4a"/>
       <path d="M20 31L30 41L48 17" stroke="#38e8ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-      <text x="62" y="25" font-size="16" font-weight="700" fill="#f8fafc">Passkey handles</text>
+      <text x="62" y="25" font-size="16" font-weight="700" fill="#f8fafc">Device login</text>
       <text x="62" y="43" font-size="12" fill="#94a3b8">no typed passwords</text>
     </g>
     <g transform="translate(532 76)">

@@ -2,21 +2,17 @@ import { useState } from "react";
 import { Link, Redirect, useLocation } from "wouter";
 import { Shield, AlertCircle, Code2 as Github, ExternalLink, Camera, MousePointerClick, TimerOff, EyeOff, UserX, MonitorOff, Key, Lock } from "lucide-react";
 import {
-  clearLocalPlatformPasskeyLink,
-  enrollDeviceVerification,
   generateDevicePasscode,
   isAuthenticated,
-  loginWithPasskey,
+  authenticateDevice,
   linkDeviceWithInvite,
   markFreshLoginVerified,
-  maybeLinkLocalPlatformPasskey,
   setAuthHandle,
   setDevicePasscode,
   setLastHandle,
   setToken,
   storeKeyPair,
 } from "@/lib/auth";
-import { ensurePushSubscription } from "@/lib/pwa";
 
 const GITHUB_URL = "https://github.com/stevemoraco/qs";
 
@@ -66,36 +62,21 @@ const LOGIN_PRIVACY_FEATURES = [
   { icon: EyeOff, label: "Blur and background shields hide secure content" },
   { icon: MonitorOff, label: "Screenshot, screen-capture, and print friction" },
   { icon: Key, label: "Alias and invite codes scope discovery and access" },
-  { icon: Lock, label: "Only the handle is typed; Face ID or your password manager unlocks the passkey" },
+  { icon: Lock, label: "Use your original browser and device phrase" },
   { icon: Shield, label: "Fresh device sessions are issued and invalidated on logout" },
 ];
 
 export default function Login() {
   const [, setLocation] = useLocation();
+  const [phrase, setPhrase] = useState("");
   const [handle, setHandle] = useState("");
   const [error, setError] = useState("");
-  const [isPasskeyPending, setIsPasskeyPending] = useState(false);
+  const [isDevicePending, setIsDevicePending] = useState(false);
   const [linkCode, setLinkCode] = useState("");
   const [isLinking, setIsLinking] = useState(false);
-  const [authenticatedSession, setAuthenticatedSession] = useState<{ handle: string; token: string } | null>(null);
-  const [passkeySetupError, setPasskeySetupError] = useState("");
-
-  const finishLogin = async (token: string) => {
-    markFreshLoginVerified();
-    await ensurePushSubscription(token);
-    setLocation("/app", { replace: true });
-  };
-
-  const setupDesktopPasskey = async (session: { handle: string; token: string }) => {
-    setPasskeySetupError("");
-    clearLocalPlatformPasskeyLink(session.handle);
-    await maybeLinkLocalPlatformPasskey(session.handle, session.token, { force: true });
-    await finishLogin(session.token);
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isPasskeyPending) return;
+    if (isDevicePending) return;
     setError("");
     const normalizedHandle = normalizeCodeInput(handle);
     if (!normalizedHandle) {
@@ -103,26 +84,21 @@ export default function Login() {
       return;
     }
     try {
-      setIsPasskeyPending(true);
-      const data = await loginWithPasskey(normalizedHandle);
+      setIsDevicePending(true);
+      const data = await authenticateDevice(normalizedHandle, phrase);
       setToken(data.token);
       setAuthHandle(data.authHandle);
       setLastHandle(normalizedHandle);
-      const session = { handle: normalizedHandle, token: data.token };
-      setAuthenticatedSession(session);
-      try {
-        await setupDesktopPasskey(session);
-      } catch (setupErr) {
-        setPasskeySetupError(setupErr instanceof Error ? setupErr.message : "Could not create a local desktop passkey.");
-      }
+      markFreshLoginVerified();
+      setLocation("/app", { replace: true });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Passkey login failed.");
+      setError(err instanceof Error ? err.message : "Device login failed.");
     } finally {
-      setIsPasskeyPending(false);
+      setIsDevicePending(false);
     }
   };
 
-  const isLoading = isPasskeyPending;
+  const isLoading = isDevicePending;
 
   const handleLinkDevice = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -135,14 +111,12 @@ export default function Login() {
     }
     try {
       setIsLinking(true);
-      await enrollDeviceVerification();
       const passcode = generateDevicePasscode();
       const data = await linkDeviceWithInvite(code, passcode);
       setToken(data.token);
       setAuthHandle(data.authHandle);
       setDevicePasscode(passcode);
       await createAndUploadMessageKeyBundle(data.token);
-      await ensurePushSubscription(data.token);
       setLocation("/app", { replace: true });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Could not link this device with that invite.");
@@ -192,6 +166,11 @@ export default function Login() {
               />
             </div>
 
+            <label className="block font-mono text-xs text-muted-foreground">DEVICE PHRASE · 16+ CHARACTERS
+              <input type="password" required minLength={16} autoComplete="current-password"
+                value={phrase} onChange={e => setPhrase(e.target.value)}
+                className="mt-2 w-full bg-background border border-border px-3 py-2.5 text-foreground" />
+            </label>
             {error && (
               <div className="flex items-center gap-2 text-destructive border border-destructive/30 bg-destructive/10 px-3 py-2" data-testid="text-error">
                 <AlertCircle className="w-4 h-4 flex-shrink-0" />
@@ -209,30 +188,6 @@ export default function Login() {
             </button>
           </form>
 
-          {authenticatedSession && passkeySetupError && (
-            <div className="mt-5 border border-amber-500/30 bg-amber-500/10 px-3 py-3" data-testid="desktop-passkey-setup-warning">
-              <div className="font-mono text-xs text-amber-500 tracking-widest">DESKTOP PASSKEY NOT SET UP</div>
-              <p className="font-mono text-xs text-muted-foreground leading-relaxed mt-2">
-                You are logged in, but this browser did not create a local Mac/desktop passkey yet: {passkeySetupError}
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
-                <button
-                  type="button"
-                  onClick={() => void setupDesktopPasskey(authenticatedSession).catch((setupErr) => setPasskeySetupError(setupErr instanceof Error ? setupErr.message : "Could not create a local desktop passkey."))}
-                  className="border border-amber-500/40 bg-amber-500/10 px-3 py-2 font-mono text-[10px] tracking-widest text-amber-500 hover:bg-amber-500/15"
-                >
-                  TRY TOUCH ID AGAIN
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void finishLogin(authenticatedSession.token)}
-                  className="border border-border/60 bg-card/40 px-3 py-2 font-mono text-[10px] tracking-widest text-muted-foreground hover:text-foreground"
-                >
-                  CONTINUE WITHOUT IT
-                </button>
-              </div>
-            </div>
-          )}
 
           <div className="mt-6 pt-6 border-t border-border/50">
             <p className="font-mono text-xs text-muted-foreground text-center">

@@ -186,7 +186,7 @@ router.patch("/identity-codes/:codeId", requireAuth, async (req: AuthRequest, re
     const freshSession = !!req.sessionCreatedAt && Date.now() - req.sessionCreatedAt.getTime() < 5 * 60 * 1000;
     if (isLastActiveHandle && (!parse.data.confirmLastHandleDisable || !freshSession)) {
       res.status(409).json({
-        error: "Disabling the last active handle requires triple confirmation and fresh passkey or device verification.",
+        error: "Disabling the last active handle requires triple confirmation and fresh device verification.",
       });
       return;
     }

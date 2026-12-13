@@ -257,7 +257,7 @@ export default function LoginScreen() {
 
         <View style={[s.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[s.ethosLabel, { color: colors.primary }]}>LINK THIS DEVICE</Text>
-          <Text style={[s.securityText, { color: colors.mutedForeground, marginBottom: 12 }]}>PWA passkeys stay bound to the browser origin. To use Expo Go, create a one-use invite in the PWA and link this device once.</Text>
+          <Text style={[s.securityText, { color: colors.mutedForeground, marginBottom: 12 }]}>Browser credentials stay bound to the browser origin. To use Expo Go, create a one-use invite in the PWA and link this device once.</Text>
           <TextInput
             style={[s.input, { backgroundColor: colors.background, borderColor: colors.border, color: colors.foreground }]}
             value={linkCode}

@@ -5,7 +5,6 @@ import { randomInt } from "crypto";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { PostRoomsRoomIdMessagesBody } from "@workspace/api-zod";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
-import { enqueuePushNotification, notifyUser } from "./push";
 import { logger } from "../lib/logger";
 import { createTimeQuorumAttestation, type TimeQuorumAttestation } from "../lib/time-quorum";
 
@@ -451,71 +450,7 @@ router.post("/rooms/:roomId/messages", requireAuth, async (req: AuthRequest, res
     .set({ lastMessageAt: availableAt })
     .where(eq(roomsTable.id, roomId));
 
-  const recipients = await db
-    .select({ userId: roomMembersTable.userId })
-    .from(roomMembersTable)
-    .where(and(eq(roomMembersTable.roomId, roomId), ne(roomMembersTable.userId, req.userId!)));
-
-  const notificationPayload = {
-    title: "QuantumShield",
-    body: "There is a new message to check in one of your chats.",
-    url: "/app",
-    tag: `room-${roomId}`,
-  };
-
-  await Promise.all(
-    recipients.map((recipient) => enqueuePushNotification(recipient.userId, notificationPayload, availableAt)),
-  );
-
   res.status(201).json(messageResponse(message));
-});
-
-router.post("/rooms/:roomId/privacy-alert", requireAuth, async (req: AuthRequest, res) => {
-  const roomId = routeParam(req.params.roomId);
-
-  const membership = await db
-    .select()
-    .from(roomMembersTable)
-    .where(and(eq(roomMembersTable.roomId, roomId), eq(roomMembersTable.userId, req.userId!)))
-    .limit(1);
-
-  if (membership.length === 0) {
-    res.status(403).json({ error: "Not a member of this room" });
-    return;
-  }
-
-  const recipients = await db
-    .select({ userId: roomMembersTable.userId })
-    .from(roomMembersTable)
-    .where(and(eq(roomMembersTable.roomId, roomId), ne(roomMembersTable.userId, req.userId!)));
-
-  const notificationPayload = {
-    title: "QuantumShield",
-    body: "A privacy shield was triggered in one of your chats.",
-    url: "/app",
-    tag: `privacy-${roomId}`,
-  };
-
-  void Promise.all(recipients.map((recipient) => notifyUser(recipient.userId, notificationPayload)));
-
-  res.status(202).json({ ok: true });
-});
-
-router.post("/rooms/:roomId/privacy-debug", requireAuth, async (req: AuthRequest, res) => {
-  const roomId = routeParam(req.params.roomId);
-
-  const membership = await db
-    .select()
-    .from(roomMembersTable)
-    .where(and(eq(roomMembersTable.roomId, roomId), eq(roomMembersTable.userId, req.userId!)))
-    .limit(1);
-
-  if (membership.length === 0) {
-    res.status(403).json({ error: "Not a member of this room" });
-    return;
-  }
-
-  res.status(202).json({ ok: true });
 });
 
 router.delete("/rooms/:roomId/messages/:messageId", requireAuth, async (req: AuthRequest, res) => {

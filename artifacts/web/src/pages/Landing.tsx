@@ -123,8 +123,8 @@ const PRIVACY_FEATURES = [
   },
   {
     icon: <Lock className="w-5 h-5" />,
-    title: "Handle plus passkey login",
-    desc: "Return access shows only the globally unique handle. Face ID, Touch ID, Windows Hello, or the platform password manager creates and unlocks the passkey.",
+    title: "Sign in on your device",
+    desc: "Your handle and device phrase work in the browser you registered.",
   },
   {
     icon: <Shield className="w-5 h-5" />,
@@ -135,13 +135,13 @@ const PRIVACY_FEATURES = [
 
 const HERO_FEATURES = [
   { icon: <Camera className="w-4 h-4" />, label: "Selfie camera sees another device or screenshot flash, locks chat + warns them" },
-  { icon: <ScanFace className="w-4 h-4" />, label: "Passkeys protect account access on supported devices" },
+  { icon: <ScanFace className="w-4 h-4" />, label: "ML-DSA-87 challenge verification" },
   { icon: <MousePointerClick className="w-4 h-4" />, label: "Hold-to-reveal messages that rehide on release" },
   { icon: <Server className="w-4 h-4" />, label: "Experimental quorum decay uses server-side time attestations" },
   { icon: <TimerOff className="w-4 h-4" />, label: "TTL starts after first view or immediately on send" },
   { icon: <EyeOff className="w-4 h-4" />, label: "Blur, tab, print, and background privacy shield" },
   { icon: <UserX className="w-4 h-4" />, label: "Codenamed users and rooms until deliberate reveal" },
-  { icon: <Fingerprint className="w-4 h-4" />, label: "Handle plus passkey access, no typed password field" },
+  { icon: <Fingerprint className="w-4 h-4" />, label: "Device phrase stays local" },
 ];
 
 const DECAY_TIMELINE = [
@@ -214,8 +214,8 @@ const DISTRIBUTION_DEFENSES = [
   },
   {
     icon: <Fingerprint className="w-5 h-5" />,
-    title: "Platform passkeys",
-    copy: "Login uses the browser platform authenticator, so supported devices route account access through Face ID, Touch ID, Windows Hello, device passcode, and secure hardware-backed key storage.",
+    title: "Browser-bound access",
+    copy: "Keep this browser’s data. Clearing it can lock you out.",
   },
   {
     icon: <MousePointerClick className="w-5 h-5" />,
@@ -246,7 +246,7 @@ const PROTOCOL_COMPARISON = [
     quantumShieldLead: "We store a peppered lookup value, not your handle.",
     signalLead: "Signal can store a username record even when you hide your phone number.",
     imessageLead: "your Apple account, phone number, and devices are part of the map.",
-    quantumShield: "You type a handle locally, then Face ID, Touch ID, Windows Hello, or your passkey provider proves it is really you. The app sends a deterministic handle hash over TLS; the server applies its own secret pepper and stores only that server-side lookup value. We do not receive your readable handle, face, fingerprint, device passcode, typed password, or passkey private key.",
+    quantumShield: "The browser proves possession of a dedicated signing key. The service receives a handle hash, public verification key and signature.",
     signal: "You start with a phone number. A username can let new people contact you without seeing that number, but the username still exists as a service-managed account identifier. Signal's PIN/Secure Value Recovery helps restore profile, contacts, and groups privately.",
     imessage: "You sign in with Apple ID and reachable phone numbers or email addresses. Apple coordinates which devices can receive your iMessages.",
     warning: "What this means: your exact handle can be found by someone who already knows and types it, but the database does not need the readable handle for lookup. A powerful adversary still cares about sessions, devices, room joins, timing, and push routes.",
@@ -279,7 +279,7 @@ const PROTOCOL_COMPARISON = [
     quantumShieldLead: "Advanced privacy should feel like saving a website to your home screen.",
     signalLead: "even hidden messages can leave clues about your activity.",
     imessageLead: "Apple routing can show which account and devices were involved.",
-    quantumShield: "QuantumShield packages post-quantum encryption, delivery fuzzing, hold-to-reveal, passkeys, and experimental multi-check quorum decay into an installable PWA. Add the site to your home screen like a bookmark and you get the advanced controls without waiting for an app store. Our server still sees operational records like ciphertext, room membership, delivery state, sessions, peppered handle lookup values, and push tokens, so metadata stays explicit and auditable.",
+    quantumShield: "QuantumShield packages post-quantum encryption, delivery fuzzing, hold-to-reveal, device login, and experimental multi-check quorum decay into an installable PWA. Add the site to your home screen like a bookmark and you get the advanced controls without waiting for an app store. Our server still sees operational records like ciphertext, room membership, delivery state, sessions, peppered handle lookup values, so metadata stays explicit and auditable.",
     signal: "Signal works hard to reduce server-visible metadata, including private contact and group recovery designs, but some timing, network, registration, and delivery facts can still exist around the system.",
     imessage: "Apple infrastructure handles account lookup, device lookup, delivery, push, sync choices, and account/device coordination for iMessage.",
     warning: "What this means: even unreadable messages can leave a pattern. A nation-state with carrier logs, internet routing visibility, push logs, device records, or server history can study who was active, when, from where, and with which devices.",
@@ -322,13 +322,13 @@ const LOCAL_DEVICE_EXPOSURE = [
     tone: "benefit",
     icon: <MousePointerClick className="w-5 h-5" />,
     plain: "With QuantumShield, they need your face or fingerprint to read each message.",
-    headline: "Every reveal is deliberate, one message at a time, and passkey-gated on supported devices.",
-    runningPlain: "Even if someone gets your device, they still have to pass the biometric check for each message reveal.",
+    headline: "Reveal one message at a time.",
+    runningPlain: "The browser covers the message when contact ends.",
     running: [
       "RAM can contain decrypted plaintext only for the message currently being held or intentionally revealed.",
       "RAM can contain active session state and local decryption keys while the app is unlocked.",
       "Release, blur, background, scroll, privacy shield, or capture detection clears visible plaintext.",
-      "The design keeps usable reveal behind passkey-gated device authentication, even against malware or an AI agent using the device.",
+      "A compromised device can still record content.",
     ],
     stoppedPlain: "If someone copies local files, steals local keys, or uploads device data, they get encrypted packages instead of a readable chat history.",
     stopped: [
@@ -338,7 +338,7 @@ const LOCAL_DEVICE_EXPOSURE = [
       "A quantum computer that breaks classical encryption still does not turn expired ciphertext into readable messages without the destroyed usable key.",
     ],
     implicationPlain: "A bad actor has a narrower plaintext window to target because messages are revealed one at a time.",
-    implication: "QuantumShield is designed so account access is protected by passkeys, plaintext appears only for the message currently being held or intentionally revealed, and normal chat history avoids broad plaintext storage. Check the source code and verify the storage and reveal paths.",
+    implication: "The browser is part of the trust boundary. Endpoint compromise remains a risk.",
   },
   {
     name: "Signal",
@@ -826,7 +826,7 @@ export default function Landing() {
                 The core problem with private messengers is that they only protect message contents, not the people sending them.
               </h2>
               <p className="font-mono text-sm text-muted-foreground leading-relaxed mb-5">
-                QuantumShield uses passkeys so account access is mediated by the same class of platform authenticator native apps rely on. On supported Apple hardware, that means Face ID, Touch ID, device passcode policy, Keychain, and Secure Enclave-backed protection for the private passkey material.
+                New browser accounts use a dedicated ML-DSA-87 login key. Losing local browser data can prevent future access.
               </p>
               <p className="font-mono text-sm text-muted-foreground leading-relaxed">
                 The point is not to ask the browser for native-only powers. The point is to design defenses that work everywhere the web can run: post-quantum message packages, deliberate reveal, local capture awareness, and open distribution that auditors can inspect immediately.

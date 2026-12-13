@@ -57,7 +57,7 @@ const OPTIMISTIC_FUZZ_VISIBILITY_GRACE_MS = 90_000;
 const LEGACY_SIGNATURE_GRACE_BEFORE_MS = Date.parse("2026-05-17T09:42:00Z");
 const GITHUB_URL = "https://github.com/stevemoraco/qs";
 const DEFAULT_DELIVERY_FUZZ_SECONDS = 89;
-const EXPO_PASSKEY_LIMITATION = "Expo native does not expose the browser WebAuthn passkey ceremony used by the PWA. Mobile saves a SecureStore device key gated by Face ID or biometrics instead.";
+const EXPO_DEVICE_LIMITATION = "Mobile uses a separate SecureStore device credential. Link this device with an invite.";
 const DELIVERY_FUZZ_OPTIONS = [
   { label: "No fuzz", v: 0 },
   { label: "14 sec", v: 14 },
@@ -1636,8 +1636,8 @@ function ProfileModal({ visible, onClose, me, colors, codename, token }: {
               <Feather name="key" size={16} color={colors.primary} />
               <Text style={[styles.deviceKeyTitle, { color: colors.foreground }]}>MOBILE DEVICE KEY</Text>
             </View>
-            <Text style={[styles.deviceKeyText, { color: colors.mutedForeground }]} testID="mobile-passkey-limitation">
-              {EXPO_PASSKEY_LIMITATION}
+            <Text style={[styles.deviceKeyText, { color: colors.mutedForeground }]} testID="mobile-credential-limitation">
+              {EXPO_DEVICE_LIMITATION}
             </Text>
             {deviceKeyStatus && (
               <Text
@@ -1651,7 +1651,7 @@ function ProfileModal({ visible, onClose, me, colors, codename, token }: {
               disabled={deviceKeyPending}
               onPress={() => void saveDeviceKey()}
               style={[styles.createBtn, { backgroundColor: colors.primary }, deviceKeyPending && { opacity: 0.5 }]}
-              testID="button-add-settings-passkey"
+              testID="button-add-settings-credential"
             >
               {deviceKeyPending ? (
                 <ActivityIndicator color={colors.background} size="small" />

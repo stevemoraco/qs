@@ -84,12 +84,8 @@ const checks: Check[] = [
       sw.includes("event.request.mode === \"navigate\""),
   },
   {
-    name: "service worker supports push notification click-through",
-    pass:
-      sw.includes("self.addEventListener(\"push\"") &&
-      sw.includes("showNotification") &&
-      sw.includes("self.addEventListener(\"notificationclick\"") &&
-      sw.includes("openWindow"),
+    name: "service worker has no push delivery path",
+    pass: !sw.includes("showNotification") && !sw.includes("notificationclick"),
   },
   {
     name: "production build emitted install/static assets",

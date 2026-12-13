@@ -26,7 +26,7 @@ router.get("/version", (_req, res) => {
       },
       clientHardwareOs: {
         status: "client_reported_only",
-        reason: "Browser clients can report WebAuthn/WebCrypto capabilities, but hardware/OS attestation requires platform attestation APIs and cannot be proven by JavaScript alone.",
+        reason: "Hardware and OS attestation are unqualified in the browser.",
       },
       sourceIntegrity: {
         status: audit.runningState.serverBootMatchesCurrentGit ? "matched_boot_repository_digest" : "mismatch_or_unrestarted_server",

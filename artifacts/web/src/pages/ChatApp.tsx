@@ -47,12 +47,11 @@ import {
   ApiError,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { clearEphemeralSecrets, clearToken, getDsaPublicKey, getDsaPublicKeysAsync, getKemSecretKeysAsync, getLastHandle, getLocalKeyPairAsync, getToken, getUnsealedHandleLabels, hashIdentityCode, isFreshLoginVerificationValid, linkLocalPlatformPasskey, loginWithPasskey, rememberAssociatedHandle, rememberUnsealedHandle, setAuthHandle, setLastHandle, setToken, storeKeyPair, verifyDevice } from "@/lib/auth";
+import { clearEphemeralSecrets, clearToken, getDsaPublicKey, getDsaPublicKeysAsync, getKemSecretKeysAsync, getLastHandle, getLocalKeyPairAsync, getToken, getUnsealedHandleLabels, hashIdentityCode, authenticateDevice, rememberAssociatedHandle, rememberUnsealedHandle, setAuthHandle, setLastHandle, setToken, storeKeyPair } from "@/lib/auth";
 import { clearBytes, decryptMessage, encryptMessage, importMessageKey, CIPHER_SUITE } from "@/lib/crypto";
 import { getFrameThreatDetector } from "@/lib/on-device-vision";
 import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
-import { ensurePushSubscription, hasExistingPushSubscription, notificationPermission } from "@/lib/pwa";
 import {
   cacheRoomMembers,
   cacheRoomMessages,
@@ -390,7 +389,6 @@ function VersionAuditModal({ open, onClose }: { open: boolean; onClose: () => vo
     language: navigator.language,
     online: navigator.onLine,
     webCrypto: !!window.crypto?.subtle,
-    webAuthn: typeof PublicKeyCredential !== "undefined",
     serviceWorker: "serviceWorker" in navigator,
   };
   const boot = audit?.git.boot;
@@ -1636,7 +1634,7 @@ function NewRoomDialog({
                 ? "Messages stay available until the room is opened and fetched, then the countdown starts. This is the default for ephemeral conversations."
                 : "Messages begin expiring immediately when sent, even if nobody has viewed them yet."}
             </p>
-            <div className="grid grid-cols-2 gap-2 mt-5">
+        <div className="grid grid-cols-2 gap-2 mt-5">
               <button type="button" onClick={() => setPendingTtlMode(null)} className="border border-border px-3 py-2.5 font-mono text-xs hover:border-primary/50">
                 CANCEL
               </button>
@@ -1760,8 +1758,7 @@ function ProfilePanel({
   const [unsealStatus, setUnsealStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [unsealedHandles, setUnsealedHandles] = useState<Record<string, string>>(() => getUnsealedHandleLabels());
   const [error, setError] = useState("");
-  const [passkeyStatus, setPasskeyStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
-  const [passkeyPending, setPasskeyPending] = useState(false);
+
   const [sessionActionStatus, setSessionActionStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [sessionActionPending, setSessionActionPending] = useState<string | null>(null);
   const [sessionRefreshKey, setSessionRefreshKey] = useState(0);
@@ -1867,29 +1864,6 @@ function ProfilePanel({
     }
   };
 
-  const addPasskey = async () => {
-    if (passkeyPending) return;
-    const token = getToken();
-    if (!token) {
-      setPasskeyStatus({ tone: "error", text: "Sign in again before adding a passkey." });
-      return;
-    }
-    setPasskeyPending(true);
-    setPasskeyStatus(null);
-    setError("");
-    try {
-      await linkLocalPlatformPasskey(token);
-      setPasskeyStatus({ tone: "ok", text: "New passkey saved for this account." });
-    } catch (err) {
-      setPasskeyStatus({
-        tone: "error",
-        text: err instanceof Error ? err.message : "Could not save a new passkey.",
-      });
-    } finally {
-      setPasskeyPending(false);
-    }
-  };
-
   const expireSessions = async (body: { sessionId?: string; scope?: "all" | "others" }, pendingKey: string) => {
     if (sessionActionPending) return;
     const token = getToken();
@@ -1950,7 +1924,7 @@ function ProfilePanel({
     setPendingUpdate({ code, message, data, isLastActiveHandle, stage: isLastActiveHandle ? 1 : 0 });
   };
 
-  const confirmPendingUpdate = async () => {
+  const confirmPendingUpdate = async (confirmation: string) => {
     if (!pendingUpdate || updateCode.isPending) return;
     if (pendingUpdate.isLastActiveHandle && pendingUpdate.stage < 3) {
       setPendingUpdate({ ...pendingUpdate, stage: pendingUpdate.stage + 1 });
@@ -1961,12 +1935,13 @@ function ProfilePanel({
       try {
         const localHandle = getLastHandle();
         if (!localHandle) throw new Error("Enter your handle on the login screen before disabling your last handle.");
-        const auth = await loginWithPasskey(localHandle);
+        const auth = await authenticateDevice(localHandle, confirmation);
+
         setToken(auth.token);
         setAuthHandle(auth.authHandle);
         data = { ...data, confirmLastHandleDisable: true };
       } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : "Fresh passkey verification failed.");
+        setError(err instanceof Error ? err.message : "Fresh device verification failed.");
         return;
       }
     }
@@ -2018,26 +1993,7 @@ function ProfilePanel({
                       : "Hover this row to reveal login sessions"}
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={passkeyPending}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void addPasskey();
-                }}
-                className="shrink-0 border border-border bg-card/70 p-2 text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
-                aria-label="Create and save a new passkey"
-                title="Create and save a new passkey"
-                data-testid="button-add-settings-passkey"
-              >
-                <KeyRound className="w-4 h-4" />
-              </button>
             </div>
-            {passkeyStatus && (
-              <p className={`mt-3 font-mono text-xs ${passkeyStatus.tone === "ok" ? "text-primary" : "text-destructive"}`}>
-                {passkeyStatus.text}
-              </p>
-            )}
             {revealed && (
               <div className="mt-3 space-y-2">
                 <div className="flex flex-col sm:flex-row gap-2">
@@ -2214,7 +2170,7 @@ function ProfilePanel({
                     <option value="">RETIMING...</option>
                     {CODE_TTL_OPTIONS.map((ttl) => <option key={ttl.value} value={ttl.value}>{ttl.label}</option>)}
                   </select>
-                  <button
+          <button
                     type="button"
                     disabled={updateCode.isPending}
                     onClick={() => requestUpdate(`Roll/expire ${displayIdentityCode(code, unsealedHandles)}? This disables it immediately.`, code, { active: false, visibilityScope: "disabled" })}
@@ -2233,7 +2189,7 @@ function ProfilePanel({
           pendingUpdate={pendingUpdate}
           updatePending={updateCode.isPending}
           onCancel={() => setPendingUpdate(null)}
-          onConfirm={() => void confirmPendingUpdate()}
+          onConfirm={phrase => void confirmPendingUpdate(phrase)}
         />
       )}
     </div>
@@ -2254,8 +2210,9 @@ function ConfirmCodeUpdateModal({
   };
   updatePending: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (phrase: string) => void;
 }) {
+  const [confirmation, setConfirmation] = useState("");
   return (
     <div className="fixed inset-0 z-[60] bg-background/90 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="w-full max-w-md border border-border bg-card p-5 shadow-2xl">
@@ -2270,7 +2227,7 @@ function ConfirmCodeUpdateModal({
         </h3>
         <p className="font-mono text-xs text-muted-foreground leading-relaxed">
           {pendingUpdate.isLastActiveHandle
-            ? "This is your last active handle. If you disable it and then log out, you may not be able to recover this account. The final confirmation requires Face ID, Touch ID, Windows Hello, or your passkey provider."
+            ? "This is your last active handle. If you disable it and then log out, you may not be able to recover this account. The final confirmation requires your device phrase."
             : pendingUpdate.message}
         </p>
         {pendingUpdate.isLastActiveHandle && (
@@ -2278,6 +2235,11 @@ function ConfirmCodeUpdateModal({
             Step {pendingUpdate.stage} of 3: confirm you understand this can lock you out.
           </p>
         )}
+                  {pendingUpdate.isLastActiveHandle && pendingUpdate.stage === 3 && (
+            <input type="password" autoComplete="current-password" placeholder="Device phrase"
+              value={confirmation} onChange={e => setConfirmation(e.target.value)}
+              className="bg-background px-2 border border-border" />
+          )}
         <div className="grid grid-cols-2 gap-2 mt-5">
           <button type="button" onClick={onCancel} className="border border-border px-3 py-2.5 font-mono text-xs hover:border-primary/50">
             CANCEL
@@ -2285,10 +2247,10 @@ function ConfirmCodeUpdateModal({
           <button
             type="button"
             disabled={updatePending}
-            onClick={onConfirm}
+            onClick={() => onConfirm(confirmation)}
             className="bg-destructive text-destructive-foreground px-3 py-2.5 font-mono text-xs disabled:opacity-50"
           >
-            {pendingUpdate.isLastActiveHandle && pendingUpdate.stage === 3 ? "VERIFY PASSKEY" : "CONFIRM"}
+            {pendingUpdate.isLastActiveHandle && pendingUpdate.stage === 3 ? "VERIFY DEVICE" : "CONFIRM"}
           </button>
         </div>
       </div>
@@ -3203,8 +3165,7 @@ export default function ChatApp() {
   const [isUnlockingPrivacy, setIsUnlockingPrivacy] = useState(false);
   const [cameraStatus, setCameraStatus] = useState<"scanning" | "clear" | "threat" | "unavailable">("scanning");
   const [cameraStatusDetail, setCameraStatusDetail] = useState("");
-  const [pushStatus, setPushStatus] = useState<{ ok: boolean; reason: string } | null>(null);
-  const [pushBusy, setPushBusy] = useState(false);
+  const [unlockPhrase, setUnlockPhrase] = useState("");
   const [keyRepairStatus, setKeyRepairStatus] = useState<{ ok: boolean; reason: string } | null>(null);
   const [keyRepairBusy, setKeyRepairBusy] = useState(false);
   const [revealedNameId, setRevealedNameId] = useState<string | null>(null);
@@ -3247,8 +3208,9 @@ export default function ChatApp() {
 
   const refreshSessionForKeyUpload = async (): Promise<void> => {
     const handle = normalizeCodeInput(getLastHandle() ?? privacyHandle ?? "");
-    if (!handle) throw new Error("Fresh passkey verification is required before replacing this device key.");
-    const auth = await loginWithPasskey(handle);
+    if (!handle) throw new Error("Fresh device verification is required before replacing this device key.");
+    const auth = await authenticateDevice(handle, unlockPhrase);
+    setUnlockPhrase("");
     setToken(auth.token);
     setAuthHandle(auth.authHandle);
     setLastHandle(handle);
@@ -3261,58 +3223,6 @@ export default function ChatApp() {
       flashStreakRef.current = 0;
     }
   }, []);
-
-  const enablePush = async () => {
-    const token = getToken();
-    if (!token || !online) return;
-    setPushBusy(true);
-    try {
-      const result = await ensurePushSubscription(token);
-      setPushStatus(result);
-    } finally {
-      setPushBusy(false);
-    }
-  };
-
-  const relinkPushIfAllowed = async () => {
-    const token = getToken();
-    if (!token || !online) {
-      if (!online) setPushStatus(null);
-      return;
-    }
-    const permission = notificationPermission();
-    if (permission === "granted") {
-      if (await hasExistingPushSubscription()) {
-        setPushStatus({ ok: true, reason: "subscribed" });
-      }
-      const result = await ensurePushSubscription(token);
-      if (result.ok || !(await hasExistingPushSubscription())) {
-        setPushStatus(result);
-      }
-      return;
-    }
-    setPushStatus({
-      ok: false,
-      reason: permission === "denied" ? "Notifications are blocked for this site." : "Tap enable to register this device for message alerts.",
-    });
-  };
-
-  useEffect(() => {
-    void relinkPushIfAllowed();
-    const onFocus = () => void relinkPushIfAllowed();
-    const onPageShow = () => void relinkPushIfAllowed();
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") void relinkPushIfAllowed();
-    };
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("pageshow", onPageShow);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("pageshow", onPageShow);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [online]);
 
   useEffect(() => {
     if (!liveMe) return;
@@ -3601,18 +3511,6 @@ export default function ChatApp() {
     activeRoomIdRef.current = activeRoomId;
   }, [activeRoomId]);
 
-  const sendPrivacyAlert = async (roomId: string, label: string) => {
-    const token = getToken();
-    if (!token) return;
-    await fetch(`/api/rooms/${roomId}/privacy-alert`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ reason: label }),
-    }).catch(() => undefined);
-  };
 
   const codenameForUser = (id: string) => codenameFor(`user:${id}`);
   const codenameForRoom = (id: string) => codenameFor(`room:${id}`);
@@ -3753,23 +3651,6 @@ export default function ChatApp() {
     return !!stream && stream.getVideoTracks().some((track) => track.readyState === "live" && track.enabled);
   };
 
-  const sendFlashDebug = (roomId: string, flash: { detail: string; metrics?: Record<string, number | boolean | string> }) => {
-    const token = getToken();
-    if (!token) return;
-    fetch(`/api/rooms/${roomId}/privacy-debug`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        event: "flash-sample",
-        detail: flash.detail,
-        ...flash.metrics,
-      }),
-    }).catch(() => undefined);
-  };
-
   const startCamera = async (force = false) => {
     if (!force && isCameraRunning()) return;
     if (startingCameraRef.current) return startingCameraRef.current;
@@ -3813,17 +3694,8 @@ export default function ChatApp() {
             return;
           }
           const flash = scanCameraFlash(videoRef.current);
-          const roomId = activeRoomIdRef.current;
-          if (roomId && flash.metrics) {
-            const now = Date.now();
-            if (flash.triggered || now - lastFlashDebugAtRef.current > FLASH_DEBUG_SEND_MS) {
-              lastFlashDebugAtRef.current = now;
-              sendFlashDebug(roomId, flash);
-            }
-          }
           if (!flash.triggered) return;
           lockForCaptureAttempt("Possible screenshot flash reflected in the selfie camera. Secure content was hidden.");
-          if (roomId) void sendPrivacyAlert(roomId, "possible screenshot flash");
           setCameraStatus("threat");
           setCameraStatusDetail(`FLASH GUARD / ${flash.detail}`);
         }, FLASH_SCAN_MS);
@@ -3837,7 +3709,6 @@ export default function ChatApp() {
             if (strongest) {
               lockPrivacyShield(`Another device may be photographing this screen: ${strongest.label}.`);
               const roomId = activeRoomIdRef.current;
-              if (roomId) void sendPrivacyAlert(roomId, strongest.label);
             }
             setCameraStatusDetail(
               strongest
@@ -3867,38 +3738,12 @@ export default function ChatApp() {
     try {
       const handle = normalizeCodeInput(getLastHandle() || privacyHandle || "");
       attemptedHandle = handle;
-      if (handle && online) {
-        try {
-          const data = await loginWithPasskey(handle);
-          setToken(data.token);
-          setAuthHandle(data.authHandle);
-          setLastHandle(handle);
-          setPrivacyHandle(handle);
-          setPrivacyNeedsHandle(false);
-        } catch {
-          await verifyDevice();
-          setPrivacyNeedsHandle(false);
-        }
-      } else {
-        setPrivacyNeedsHandle(!handle && online);
-        await verifyDevice();
-      }
-      if (!getToken()) {
-        const keys = await getLocalKeyPairAsync();
-        const hasLocalIdentity = !!keys.kemSecretKey && !!keys.dsaSecretKey && !!keys.kemPublicKey && !!keys.dsaPublicKey;
-        clearBytes(keys.kemSecretKey);
-        clearBytes(keys.dsaSecretKey);
-        if (!hasLocalIdentity) throw new Error("No local offline identity keys are available on this device.");
-      }
-      await startCamera(true);
-      if (!isCameraRunning()) {
-        setPrivacyShield((current) => ({
-          ...current,
-          active: true,
-          error: "Camera privacy scan is offline. Re-enable camera access before unlocking secure chat.",
-        }));
-        return;
-      }
+      if (!online || !handle) throw new Error("Connect and supply your original handle to unlock.");
+      const data = await authenticateDevice(handle, unlockPhrase);
+      setToken(data.token);
+      setAuthHandle(data.authHandle);
+      setLastHandle(handle);
+      setUnlockPhrase("");
       setPrivacyShield({ active: false, reason: "" });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Device verification failed.";
@@ -3907,37 +3752,21 @@ export default function ChatApp() {
       setPrivacyShield((current) => ({
         ...current,
         active: true,
-        error: source === "auto" && attemptedHandle
-          ? "Tap to unlock with your passkey and clear the privacy shield."
-          : needsHandle
-            ? "Enter your handle locally once, then unlock with your passkey."
-            : message,
+        error: message,
       }));
     } finally {
       setIsUnlockingPrivacy(false);
     }
   };
 
-  useEffect(() => {
-    if (!privacyShield.active || isUnlockingPrivacy || privacyAutoUnlockAttemptedRef.current) return;
-    if (document.hidden || document.visibilityState !== "visible") return;
-    const handle = normalizeCodeInput(getLastHandle() || privacyHandle || "");
-    if (!handle) {
-      setPrivacyNeedsHandle(true);
-      return;
-    }
-    privacyAutoUnlockAttemptedRef.current = true;
-    const id = window.setTimeout(() => void unlockPrivacyShield("auto"), 250);
-    return () => window.clearTimeout(id);
-  }, [privacyShield.active, privacyShield.reason, isUnlockingPrivacy, privacyHandle]);
 
   useEffect(() => {
     const shield = () => {
-      if (isFreshLoginVerificationValid()) return;
+
       lockPrivacyShield("App was backgrounded or unfocused.");
     };
     const handleVisibility = () => {
-      if (isFreshLoginVerificationValid()) return;
+
       if (document.hidden) lockPrivacyShield("App was backgrounded.");
     };
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -3959,7 +3788,7 @@ export default function ChatApp() {
       lockForCaptureAttempt("Clipboard access was blocked. Secure content was hidden.");
     };
     const handlePageHide = () => {
-      if (isFreshLoginVerificationValid()) return;
+
       lockPrivacyShield("App page was hidden by the browser.");
     };
 
@@ -4043,8 +3872,11 @@ export default function ChatApp() {
               data-testid="input-privacy-shield-handle"
             />
           ) : (
-            <p className="font-mono text-[11px] tracking-widest text-muted-foreground mt-5">USING SAVED PASSKEY HANDLE</p>
+            <p className="text-xs mt-5">Use this browser’s device phrase</p>
           )}
+          <input type="password" autoComplete="current-password" placeholder="Device phrase"
+            value={unlockPhrase} onChange={e => setUnlockPhrase(e.target.value)}
+            className="mt-3 px-3 py-2 border border-border bg-background" />
           <button
             type="button"
             onClick={() => void unlockPrivacyShield("manual")}
@@ -4052,7 +3884,7 @@ export default function ChatApp() {
             className="mt-6 bg-primary text-primary-foreground font-mono text-xs tracking-widest px-6 py-3 hover:bg-primary/90 disabled:opacity-50"
             data-testid="button-unlock-privacy-shield"
           >
-            {isUnlockingPrivacy ? "VERIFYING..." : "VERIFY PASSKEY"}
+            {isUnlockingPrivacy ? "VERIFYING..." : "VERIFY DEVICE"}
           </button>
         </div>
       )}
@@ -4064,23 +3896,6 @@ export default function ChatApp() {
             <p className="font-mono text-[10px] tracking-widest text-destructive">CAPTURE GUARD TRIGGERED</p>
             <p className="font-mono text-[10px] text-muted-foreground mt-0.5">{captureWarning}</p>
           </div>
-        </div>
-      )}
-      {online && pushStatus && !pushStatus.ok && (
-        <div className="border-b border-primary/20 bg-primary/5 px-4 py-2 flex flex-col sm:flex-row sm:items-center gap-2" data-testid="push-status-warning">
-          <div className="flex-1 min-w-0">
-            <p className="font-mono text-[10px] tracking-widest text-primary">PUSH NOTIFICATIONS OFFLINE</p>
-            <p className="font-mono text-[10px] text-muted-foreground mt-0.5">{pushStatus.reason}</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void enablePush()}
-            disabled={pushBusy}
-            className="border border-primary/40 bg-primary/10 px-3 py-2 font-mono text-[10px] tracking-widest text-primary hover:bg-primary/15 disabled:opacity-50"
-            data-testid="button-enable-push-inline"
-          >
-            {pushBusy ? "ENABLING..." : "ENABLE PUSH"}
-          </button>
         </div>
       )}
       {!online && (
@@ -4105,6 +3920,7 @@ export default function ChatApp() {
             <p className="font-mono text-[10px] tracking-widest text-destructive">LOCAL DECRYPT KEYS NOT LINKED</p>
             <p className="font-mono text-[10px] text-muted-foreground mt-0.5">{keyRepairStatus.reason}</p>
           </div>
+          <input type="password" autoComplete="current-password" placeholder="Device phrase" value={unlockPhrase} onChange={e => setUnlockPhrase(e.target.value)} className="bg-background border border-border p-2" />
           <button
             type="button"
             onClick={() => void rotateLocalKeys()}

@@ -5,7 +5,6 @@ const TOKEN_COOKIE = "qs_token";
 const AUTH_HANDLE_COOKIE = "qs_auth_handle";
 const LAST_HANDLE_COOKIE = "qs_last_handle";
 const DEVICE_PASSCODE_KEY = "qs_device_passcode";
-const WEBAUTHN_CREDENTIAL_KEY = "qs_webauthn_credential";
 const FRESH_LOGIN_VERIFIED_UNTIL_KEY = "qs_fresh_login_verified_until";
 const ASSOCIATED_HANDLES_KEY = "qs_associated_handles";
 const UNSEALED_HANDLE_LABELS_KEY = "qs_unsealed_handle_labels";
@@ -205,14 +204,6 @@ export function getAssociatedHandles(): string[] {
   }
 }
 
-export function getPreferredPasskeyHandle(fallback = ""): string {
-  const normalizedFallback = normalizeIdentityHandle(fallback);
-  const unsealedHandles = Object.values(getUnsealedHandleLabels()).map(normalizeIdentityHandle);
-  const handles = [...unsealedHandles, ...getAssociatedHandles(), normalizedFallback]
-    .filter((value, index, values) => value && !/^[a-f0-9]{64}$/.test(value) && values.indexOf(value) === index);
-  return handles.sort((a, b) => a.length - b.length || a.localeCompare(b))[0] ?? normalizedFallback;
-}
-
 export function rememberUnsealedHandle(codeId: string, handle: string): void {
   const normalized = normalizeIdentityHandle(handle);
   if (!codeId || !normalized || /^[a-f0-9]{64}$/.test(normalized)) return;
@@ -264,80 +255,6 @@ export function generateDevicePasscode(): string {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function credentialIdToBase64(id: ArrayBuffer): string {
-  return btoa(String.fromCharCode(...new Uint8Array(id)));
-}
-
-function credentialIdFromBase64(id: string): ArrayBuffer {
-  const bytes = Uint8Array.from(atob(id), (c) => c.charCodeAt(0));
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-}
-
-export async function enrollDeviceVerification(): Promise<void> {
-  if (!window.PublicKeyCredential || !navigator.credentials?.create) {
-    throw new Error("Device verification is not available in this browser.");
-  }
-
-  const challenge = new Uint8Array(32);
-  const userId = new Uint8Array(16);
-  crypto.getRandomValues(challenge);
-  crypto.getRandomValues(userId);
-
-  const credential = await runWebAuthnCeremony(() => navigator.credentials.create({
-    publicKey: {
-      challenge,
-      rp: { name: "QuantumShield" },
-      user: {
-        id: userId,
-        name: "quantumshield-device",
-        displayName: "QuantumShield Device",
-      },
-      pubKeyCredParams: [{ type: "public-key", alg: -7 }],
-      authenticatorSelection: {
-        authenticatorAttachment: "platform",
-        residentKey: "preferred",
-        userVerification: "required",
-      },
-      timeout: 60000,
-      attestation: "none",
-    },
-  }));
-
-  if (!(credential instanceof PublicKeyCredential)) {
-    throw new Error("Device verification was not created.");
-  }
-
-  localStorage.setItem(WEBAUTHN_CREDENTIAL_KEY, credentialIdToBase64(credential.rawId));
-}
-
-export async function verifyDevice(): Promise<void> {
-  if (!window.PublicKeyCredential || !navigator.credentials?.get) {
-    throw new Error("Device verification is not available in this browser.");
-  }
-
-  const credentialId = localStorage.getItem(WEBAUTHN_CREDENTIAL_KEY);
-  if (!credentialId) {
-    throw new Error("No device verification is linked to this browser.");
-  }
-
-  const challenge = new Uint8Array(32);
-  crypto.getRandomValues(challenge);
-
-  await runWebAuthnCeremony(() => navigator.credentials.get({
-    publicKey: {
-      challenge,
-      allowCredentials: [
-        {
-          type: "public-key",
-          id: credentialIdFromBase64(credentialId),
-        },
-      ],
-      userVerification: "required",
-      timeout: 60000,
-    },
-  }));
 }
 
 export function clearToken(): void {
@@ -616,7 +533,6 @@ export function clearAll(): void {
   clearPersistentValue(AUTH_HANDLE_KEY, AUTH_HANDLE_COOKIE);
   clearPersistentValue(LAST_HANDLE_KEY, LAST_HANDLE_COOKIE);
   localStorage.removeItem(DEVICE_PASSCODE_KEY);
-  localStorage.removeItem(WEBAUTHN_CREDENTIAL_KEY);
   localStorage.removeItem(KEM_SK_KEY);
   localStorage.removeItem(KEM_PK_KEY);
   localStorage.removeItem(DSA_SK_KEY);
@@ -657,147 +573,38 @@ async function jsonFetch<T>(url: string, body: unknown): Promise<T> {
   return data as T;
 }
 
-function responseErrorMessage(data: { error?: string } | null, fallback: string): string {
-  if (typeof data?.error === "string" && data.error.trim()) return data.error;
-  return fallback;
-}
-
-async function authedJsonFetch<T>(url: string, body: unknown, token = getToken()): Promise<T> {
-  if (!token) throw new Error("You must be logged in to link a local passkey.");
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "authorization": `Bearer ${token}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => null) as T & { error?: string } | null;
-  if (!res.ok) {
-    throw new Error(responseErrorMessage(data, `${res.status} ${res.statusText || "Request failed"}`));
-  }
-  return data as T;
-}
-
-function devicePasskeyLabel(fallbackHandle = ""): string {
-  const handle = getPreferredPasskeyHandle(fallbackHandle);
-  if (handle) return handle;
-  const device = /iphone|ipad|ipod/i.test(navigator.userAgent)
-    ? "iPhone"
-    : /android/i.test(navigator.userAgent)
-      ? "Android"
-      : /mac/i.test(navigator.userAgent)
-        ? "Mac"
-        : /win/i.test(navigator.userAgent)
-          ? "Windows"
-          : "Device";
-  return `${device} Passkey`;
-}
-
-function withLocalPasskeyDisplayName<T extends { user: { name: string; displayName: string } }>(optionsJSON: T, displayName: string): T {
-  return {
-    ...optionsJSON,
-    user: {
-      ...optionsJSON.user,
-      name: displayName,
-      displayName,
-    },
-  };
-}
-
-let webAuthnInFlight = false;
-
-async function runWebAuthnCeremony<T>(fn: () => Promise<T>): Promise<T> {
-  if (webAuthnInFlight) {
-    throw new Error("A passkey prompt is already open. Complete or cancel it before trying again.");
-  }
-  webAuthnInFlight = true;
+// A device-local salt and the user's phrase reconstruct a dedicated signing seed.
+// Only a public verification key and a fresh proof of possession cross the wire.
+export async function authenticateDevice(
+  alias: string, phrase: string, bundle?: { kemPublicKey: string; dsaPublicKey: string },
+): Promise<{ token: string; authHandle: string }> {
+  const { ml_dsa87 } = await import("@noble/post-quantum/ml-dsa.js");
+  const handle = await hashIdentityCode(alias);
+  const action = bundle ? "register" : "login";
+  const slot = "qs.auth.v1." + handle;
+  const salt = bundle ? crypto.getRandomValues(new Uint8Array(32)) : base64ToBytes(localStorage.getItem(slot) ?? "");
+  if (salt.length !== 32 || phrase.length < 16) throw new Error("Use your original browser, handle and device phrase.");
+  const encoder = new TextEncoder();
+  const input = encoder.encode(phrase);
   try {
-    return await fn();
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "";
-    if (/abort signal|aborted|operation was aborted/i.test(message)) {
-      throw new Error("The passkey prompt was interrupted. Try again after the page finishes loading.");
-    }
-    throw err;
-  } finally {
-    webAuthnInFlight = false;
-  }
+    const material = await crypto.subtle.importKey("raw", input, "PBKDF2", false, ["deriveBits"]);
+    const seed = new Uint8Array(await crypto.subtle.deriveBits({
+      name: "PBKDF2", salt: new Uint8Array(salt), iterations: 600000, hash: "SHA-256",
+    }, material, 256));
+    try {
+      const { secretKey, publicKey } = ml_dsa87.keygen(seed);
+      try {
+        const { challenge } = await jsonFetch<{challenge: string}>("/api/auth/pq/challenge", { handle });
+        if (!/^[0-9a-f]{64}$/.test(challenge)) throw new Error("Invalid challenge");
+        const message = JSON.stringify(["grp.chat/auth/v1", action, handle, challenge,
+          ...(bundle ? [bundle.kemPublicKey, bundle.dsaPublicKey] : [])]);
+        const signature = ml_dsa87.sign(encoder.encode(message), secretKey);
+        const result = await jsonFetch<{token: string; authHandle: string}>("/api/auth/pq/" + action, {
+          handle, challenge, publicKey: bytesToBase64(publicKey), signature: bytesToBase64(signature), ...bundle,
+        });
+        if (bundle) localStorage.setItem(slot, bytesToBase64(salt));
+        return result;
+      } finally { secretKey.fill(0); }
+    } finally { seed.fill(0); }
+  } finally { input.fill(0); }
 }
-
-export async function registerWithPasskey(input: {
-  handle: string;
-  kemPublicKey: string;
-  dsaPublicKey: string;
-  leadEmail?: string;
-}): Promise<{ token: string; authHandle: string }> {
-  const handleHash = await hashIdentityCode(input.handle);
-  const optionsJSON = await jsonFetch<Parameters<typeof startRegistration>[0]["optionsJSON"]>("/api/auth/passkey/register/options", {
-    handle: handleHash,
-  });
-  const response = await runWebAuthnCeremony(() => startRegistration({ optionsJSON: withLocalPasskeyDisplayName(optionsJSON, devicePasskeyLabel(input.handle)) }));
-  return jsonFetch<{ token: string; authHandle: string }>("/api/auth/passkey/register/verify", {
-    handle: handleHash,
-    response,
-    kemPublicKey: input.kemPublicKey,
-    dsaPublicKey: input.dsaPublicKey,
-    leadEmail: input.leadEmail,
-  });
-}
-
-export async function loginWithPasskey(handle: string): Promise<{ token: string; authHandle: string }> {
-  const handleHash = await hashIdentityCode(handle);
-  const optionsJSON = await jsonFetch<Parameters<typeof startAuthentication>[0]["optionsJSON"]>("/api/auth/passkey/login/options", { handle: handleHash });
-  const response = await runWebAuthnCeremony(() => startAuthentication({ optionsJSON }));
-  return jsonFetch<{ token: string; authHandle: string }>("/api/auth/passkey/login/verify", {
-    handle: handleHash,
-    response,
-  });
-}
-
-function localPlatformPasskeyKey(handle: string): string {
-  return `qs_platform_passkey_linked:${window.location.hostname}:${normalizeIdentityHandle(handle)}`;
-}
-
-export function clearLocalPlatformPasskeyLink(handle: string): void {
-  if (typeof window === "undefined") return;
-  localStorage.removeItem(localPlatformPasskeyKey(handle));
-}
-
-export async function localPlatformPasskeyAvailable(): Promise<boolean> {
-  return platformAuthenticatorIsAvailable().catch(() => false);
-}
-
-export async function linkLocalPlatformPasskey(token: string, label = "", handle = ""): Promise<void> {
-  const optionsJSON = await authedJsonFetch<Parameters<typeof startRegistration>[0]["optionsJSON"]>("/api/auth/passkey/add/options", {}, token);
-  const requestedLabel = label.trim();
-  const passkeyLabel = requestedLabel && !/^desktop passkey$/i.test(requestedLabel)
-    ? requestedLabel
-    : devicePasskeyLabel(handle);
-  const response = await runWebAuthnCeremony(() => startRegistration({ optionsJSON: withLocalPasskeyDisplayName(optionsJSON, passkeyLabel) }));
-  await authedJsonFetch<{ ok: boolean }>("/api/auth/passkey/add/verify", { response, label: passkeyLabel }, token);
-}
-
-export async function maybeLinkLocalPlatformPasskey(handle: string, token: string, options: { force?: boolean } = {}): Promise<"linked" | "already-linked" | "skipped-mobile" | "skipped-unavailable"> {
-  if (typeof window === "undefined") return "skipped-unavailable";
-  if (window.matchMedia("(max-width: 767px)").matches) return "skipped-mobile";
-  const storageKey = localPlatformPasskeyKey(handle);
-  if (!options.force && localStorage.getItem(storageKey) === "1") return "already-linked";
-  if (!(await localPlatformPasskeyAvailable())) return "skipped-unavailable";
-
-  await new Promise((resolve) => window.setTimeout(resolve, 600));
-  try {
-    await linkLocalPlatformPasskey(token, "", handle);
-    localStorage.setItem(storageKey, "1");
-    return "linked";
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "";
-    if (/already linked|previously registered|already registered|excluded/i.test(message)) {
-      localStorage.setItem(storageKey, "1");
-      return "already-linked";
-    }
-    throw err;
-  }
-}
-
-import { platformAuthenticatorIsAvailable, startAuthentication, startRegistration } from "@simplewebauthn/browser";
