@@ -1,4 +1,8 @@
-import { createHmac } from "crypto";
+import { createHmac, randomBytes } from "node:crypto";
+
+// Public signatures must never provide a fast check for session secret guesses.
+// Configure an independent key for verification across replicas or restarts.
+const attestationKey = process.env.TIME_ATTESTATION_SECRET || randomBytes(32);
 
 const TIME_SOURCES = [
   { id: "google", url: "https://www.google.com/generate_204" },
@@ -40,11 +44,7 @@ function median(values: number[]): number {
 }
 
 function signPayload(payload: Omit<TimeQuorumAttestation, "signature">): string {
-  const secret = process.env["TIME_ATTESTATION_SECRET"] ?? process.env["SESSION_SECRET"];
-  if (!secret && process.env.NODE_ENV === "production") {
-    throw new Error("TIME_ATTESTATION_SECRET or SESSION_SECRET is required in production");
-  }
-  return createHmac("sha256", secret ?? "dev-time-attestation")
+  return createHmac("sha256", attestationKey)
     .update(JSON.stringify(payload))
     .digest("base64url");
 }

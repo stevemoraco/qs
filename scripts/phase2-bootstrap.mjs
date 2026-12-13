@@ -163,19 +163,21 @@ try {
     process.env[name] = saved;
   }
   equal(row.sealed, (await readRow()).sealed);
-  await db.query("UPDATE auth_v2_custody SET sealed=$1", [legacy]);
-  process.env.SESSION_SECRET = "wrong";
-  await assert.rejects(load(now));
-  equal(legacy, (await readRow()).sealed);
-  process.env.SESSION_SECRET = "weak";
+  // Even a valid custody/1 envelope under the correct session must fail closed.
+  const badMagic = Uint8Array.from(row.sealed);
+  badMagic[0] ^= 1;
+  for (const sealed of [legacy, row.sealed.subarray(4), badMagic]) {
+    await db.query("UPDATE auth_v2_custody SET sealed=$1", [sealed]);
+    await assert.rejects(load(now));
+    const unchanged = await readRow();
+    equal(row.salt, unchanged.salt);
+    equal(sealed, unchanged.sealed);
+  }
+  await db.query("UPDATE auth_v2_custody SET sealed=$1", [row.sealed]);
   same(first, await load(now));
-  const upgraded = await readRow();
-  equal(row.salt, upgraded.salt);
-  assert.equal(Buffer.from(upgraded.sealed.subarray(0, 4)).toString(), "QSC2");
-  same(first, await load(now));
-  equal(upgraded.sealed, (await readRow()).sealed);
+  equal(row.sealed, (await readRow()).sealed);
   console.log(
-    "PASS weak-secret KDF, single-flight router cache, public fingerprints and atomic legacy upgrade",
+    "PASS weak-secret KDF, single-flight router cache, public fingerprints and strict QSC2 rejection of legacy or malformed rows",
   );
 
   // A long session secret remains independent of database URL rotation.
