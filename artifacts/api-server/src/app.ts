@@ -7,6 +7,8 @@ import { logger } from "./lib/logger";
 import { recordErrorLog } from "./lib/error-log";
 
 const app: Express = express();
+// Replit ingress is the single trusted hop in front of this listener.
+app.set("trust proxy", 1);
 app.disable("etag");
 
 function allowedOrigins(): string[] {

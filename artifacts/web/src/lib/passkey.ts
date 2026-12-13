@@ -1,12 +1,17 @@
 // Only read extension outputs. Never serialize the credential, attestation,
-// signature, or public key. ES256 is local WebAuthn container compatibility.
-export async function passkey(handle: string, name: string, create: boolean) {
+// signature, or public key.
+import { sha256 } from "@noble/hashes/sha2.js";
+
+// Keep the native call on the submitting event's stack, even on WebKit.
+export async function passkey(
+  handle: string,
+  name: string,
+  create: boolean,
+  id?: ArrayBuffer,
+) {
   const salt = (n: number) =>
-    crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode("grp.chat/v2/prf/1/" + handle + "/" + n),
-    );
-  const [first, second] = await Promise.all([salt(1), salt(2)]);
+    sha256(new TextEncoder().encode("grp.chat/v2/prf/1/" + handle + "/" + n));
+  const [first, second] = [salt(1), salt(2)];
   const extensions = {
     prf: { eval: { first, second } },
   } as AuthenticationExtensionsClientInputs;
@@ -21,14 +26,14 @@ export async function passkey(handle: string, name: string, create: boolean) {
         allowCredentials: id ? [{ type: "public-key", id }] : [],
       },
     }) as Promise<PublicKeyCredential | null>;
-  let cred = create
+  const cred = create
     ? ((await navigator.credentials.create({
         publicKey: {
           rp: { id: "grp.chat", name: "Quantum Group Chat" },
           user: { id: challenge(), name, displayName: name },
           challenge: challenge(),
           pubKeyCredParams: [
-            { type: "public-key", alg: -7 },
+            { type: "public-key", alg: -8 },
             { type: "public-key", alg: -257 },
           ],
           authenticatorSelection: {
@@ -39,19 +44,18 @@ export async function passkey(handle: string, name: string, create: boolean) {
           extensions,
         },
       })) as PublicKeyCredential | null)
-    : await get();
-  const output = () =>
-    (
-      cred?.getClientExtensionResults() as {
-        prf?: {
-          enabled?: boolean;
-          results?: { first: ArrayBuffer; second?: ArrayBuffer };
-        };
-      }
-    )?.prf;
-  if (create && cred && output()?.enabled && !output()?.results)
-    cred = await get(cred.rawId);
-  const values = output()?.results;
+    : await get(id);
+  const output = (
+    cred?.getClientExtensionResults() as {
+      prf?: {
+        enabled?: boolean;
+        results?: { first: ArrayBuffer; second?: ArrayBuffer };
+      };
+    }
+  )?.prf;
+  if (create && cred && output?.enabled && !output.results)
+    return { unlockId: cred.rawId };
+  const values = output?.results;
   if (!values) throw Error();
   const a = new Uint8Array(values.first),
     b = new Uint8Array(values.second ?? new ArrayBuffer(0));

@@ -14,7 +14,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readFileSync, mkdtempSync } from "node:fs";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -119,13 +119,20 @@ try {
       return out;
     };
   }
+  assert.match(
+    read("artifacts/api-server/src/app.ts").toString(),
+    /app\.set\("trust proxy", 1\)/,
+  );
+  const stateKey = random(32);
+  app.set("trust proxy", 1);
+  app.use(express.json());
   app.use("/api", legacyRoutes);
   app.use(
     "/api/auth/v2",
     authV2({
       db,
       wasm,
-      stateKey: random(32),
+      stateKey,
       run: (...args) =>
         fault ? operations(instrumented, service)(...args) : threaded(...args),
       service,
@@ -160,6 +167,28 @@ try {
     executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome",
   });
   const page = await browser.newPage({ serviceWorkers: "block" });
+  await page.addInitScript(() => {
+    // Simulate providers that acknowledge PRF but defer the outputs to get().
+    window.prompts = [];
+    let click = 0;
+    document.addEventListener("click", () => click++, true);
+    for (const method of ["create", "get"]) {
+      const native = navigator.credentials[method].bind(navigator.credentials);
+      navigator.credentials[method] = async (options) => {
+        window.prompts.push([
+          method,
+          click,
+          options.publicKey.allowCredentials?.length ?? 0,
+        ]);
+        const credential = await native(options);
+        if (method === "create" && location.pathname === "/register")
+          credential.getClientExtensionResults = () => ({
+            prf: { enabled: true },
+          });
+        return credential;
+      };
+    }
+  });
   const me = { username: "sealed", cameraGuardDefault: false },
     bundle = {};
   page.on("pageerror", (e) => console.log(e.name));
@@ -232,6 +261,18 @@ try {
           : "application/octet-stream",
         body: assets.get(path),
       });
+    if (path.startsWith("/api/auth/pq/")) {
+      const res = await fetch(local + path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: req.postDataBuffer(),
+      });
+      return route.fulfill({
+        status: res.status,
+        body: await res.text(),
+        contentType: "application/json",
+      });
+    }
     if (!path.startsWith("/api/auth/v2/")) return route.abort();
     if (path.endsWith("/vault")) downloads++;
     if (req.method() === "GET") {
@@ -250,6 +291,17 @@ try {
         body[change[1]] ^= 1;
         changed = true;
       }
+    }
+    if (
+      path.endsWith("/enroll") &&
+      (
+        await db.query("SELECT 1 FROM auth_v2_policy WHERE account=$1", [
+          account,
+        ])
+      ).rows.length
+    ) {
+      assert.equal((await post(path, body, "Bearer " + owner)).status, 401);
+      console.log("PASS post-policy v1 enrollment denied");
     }
     const res = await post(path, body, req.headers().authorization);
     if (!res.ok) console.log(path, res.status);
@@ -299,6 +351,46 @@ try {
       .fill(action === "enroll" ? "existing" : "fixture");
     assert.equal(await page.locator("input[type=password]").count(), 0);
     await page.locator("form button").click();
+    if (action === "register") {
+      const unlock = page.getByRole("button", {
+        name: "Tap to unlock passkey",
+      });
+      await unlock.waitFor();
+      assert.deepEqual(
+        await page.evaluate(() => window.prompts.map((p) => p[0])),
+        ["create"],
+      );
+      await unlock.click();
+      const prompts = await page.evaluate(() => window.prompts);
+      assert.equal(prompts[1][0], "get");
+      assert.equal(prompts[1][2], 1);
+      assert(prompts[1][1] > prompts[0][1]);
+      console.log("PASS separate create and scoped PRF unlock taps");
+    }
+    if (action === "enroll") {
+      const second = (
+        await db.query("SELECT 1 FROM auth_v2_policy WHERE account=$1", [
+          account,
+        ])
+      ).rows.length;
+      if (second) {
+        await page
+          .getByRole("button", { name: "Unlock existing passkey" })
+          .click();
+        await page
+          .getByRole("button", { name: "Create another passkey" })
+          .click();
+        const prompts = await page.evaluate(() => window.prompts);
+        assert.deepEqual(
+          prompts.map((p) => p[0]),
+          ["get", "create"],
+        );
+        assert(prompts[1][1] > prompts[0][1]);
+      } else
+        await page
+          .getByRole("button", { name: "Continue with Passkey" })
+          .click();
+    }
     const ok = await Promise.race([
       page
         .waitForFunction(() => location.pathname === "/app", null, {
@@ -418,10 +510,10 @@ try {
   );
   await page.goto(origin);
   await page.evaluate(
-    ({ owner, keys }) =>
+    ({ slot, salt, keys }) =>
       new Promise((resolve, reject) => {
         sessionStorage.clear();
-        sessionStorage.setItem("qs_token", owner);
+        localStorage.setItem(slot, salt);
         const req = indexedDB.open("quantumshield-keyring", 1);
         req.onupgradeneeded = () => req.result.createObjectStore("keys");
         req.onsuccess = () => {
@@ -436,7 +528,12 @@ try {
         };
       }),
     {
-      owner,
+      slot:
+        "qs.auth.v1." +
+        createHash("sha256")
+          .update("quantumshield-identity-v1:existing")
+          .digest("hex"),
+      salt: b64(salt),
       keys: {
         qs_kem_sk: b64(kem.secretKey),
         qs_kem_pk: b64(kem.publicKey),
@@ -445,7 +542,19 @@ try {
       },
     },
   );
+  await page.goto(origin + "/login");
+  await page.getByText("Legacy account? Sign in to upgrade").click();
+  await page.locator("input[name=handle]").fill("existing");
+  await page
+    .locator("input[name=phrase]")
+    .fill("synthetic long phrase for tests");
+  await page.locator("form button").click();
+  await page.waitForURL(origin + "/enroll");
   assert(await run("enroll"));
+  await db.query(
+    "INSERT INTO auth_v2_policy(account,floor,generation) VALUES($1,2,1)",
+    [account],
+  );
   await page.goto(origin);
   assert(await run("enroll"));
   assert.equal(
@@ -464,8 +573,54 @@ try {
         [account],
       )
     ).rows[0].n,
-    0,
+    1,
   );
+  console.log("PASS legacy login, upgrade and post-policy generation 2");
+  const expired = random(32),
+    live = random(32);
+  for (const id of [expired, live]) {
+    await db.query(
+      `INSERT INTO auth_v2_challenges(id,device,transcript,expires_at)
+      SELECT $1,device,$2,$3 FROM auth_v2_manifests LIMIT 1`,
+      [
+        id,
+        random(64),
+        new Date(Date.now() + (id === expired ? -60000 : 60000)),
+      ],
+    );
+    await db.query("INSERT INTO auth_v2_exchange(id) VALUES ($1)", [id]);
+  }
+  await db.query("INSERT INTO auth_v2_limits VALUES ($1,0,1)", [expired]);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const proxy = await fetch(local + "/api/auth/v2/service.bin", {
+    headers: { "x-forwarded-for": "192.0.2.1, 192.0.2.2" },
+  });
+  assert.equal(proxy.status, 200);
+  const bucket = createHmac("sha256", stateKey)
+    .update("ip")
+    .update("192.0.2.2")
+    .digest();
+  assert.deepEqual(
+    (
+      await db.query(
+        `SELECT
+    EXISTS(SELECT FROM auth_v2_limits WHERE bucket=$1) AS forwarded,
+    EXISTS(SELECT FROM auth_v2_limits WHERE bucket=$2) AS stale,
+    EXISTS(SELECT FROM auth_v2_exchange WHERE id=$2) AS expired,
+    EXISTS(SELECT FROM auth_v2_exchange WHERE id=$3) AS live,
+    EXISTS(SELECT FROM auth_v2_challenges WHERE id=$2) AS retained`,
+        [bucket, expired, live],
+      )
+    ).rows[0],
+    {
+      forwarded: true,
+      stale: false,
+      expired: false,
+      live: true,
+      retained: true,
+    },
+  );
+  console.log("PASS one-hop IP budget and bounded request-time cleanup");
   console.log(
     "PASS migration replay, component rejection, replay, confirmation and revocation",
   );

@@ -70,10 +70,28 @@ export function authV2({ db, run, service, wasm, stateKey, requireAuth }) {
     );
     check(rows[0].hits <= max);
   }
+  // At most one bounded batch per second per instance, only on traffic.
+  let nextPrune = 0;
+  async function prune() {
+    if (Date.now() < nextPrune) return;
+    nextPrune = Date.now() + 1000;
+    await db.query(`WITH expired AS (
+      SELECT x.id FROM auth_v2_exchange x JOIN auth_v2_challenges c USING(id)
+      WHERE c.expires_at<=statement_timestamp() LIMIT 128 FOR UPDATE OF x SKIP LOCKED
+    ), cleared AS (
+      DELETE FROM auth_v2_exchange WHERE id IN (SELECT id FROM expired)
+    )
+    DELETE FROM auth_v2_limits WHERE bucket IN (
+      SELECT bucket FROM auth_v2_limits
+      WHERE period < floor(extract(epoch from statement_timestamp())/60)::bigint
+      LIMIT 128 FOR UPDATE SKIP LOCKED
+    )`);
+  }
   router.use(async (req, res, next) => {
     res.set("Cache-Control", "no-store");
     try {
       await limit("ip", req.ip, 180);
+      await prune();
       if (req.method === "GET" && req.path === "/core.wasm")
         return res.type("application/wasm").send(Buffer.from(wasm));
       if (req.method === "GET" && req.path === "/service.bin")
@@ -184,8 +202,14 @@ export function authV2({ db, run, service, wasm, stateKey, requireAuth }) {
               `SELECT u.id FROM users u JOIN identity_codes i ON i.owner_user_id=u.id
  WHERE u.id=$1 AND i.code=$2 AND i.active AND i.kind='alias' AND (i.expires_at IS NULL OR i.expires_at>clock_timestamp())
  AND u.kem_public_key=$3 AND u.dsa_public_key=$4
- AND EXISTS(SELECT FROM sessions s WHERE s.user_id=u.id AND s.token=$5 AND s.expires_at>clock_timestamp())
- AND NOT EXISTS (SELECT FROM auth_v2_policy WHERE account=u.id) FOR UPDATE`,
+ AND EXISTS(SELECT FROM sessions s WHERE s.user_id=u.id AND s.token=$5 AND s.expires_at>clock_timestamp()
+   AND s.created_at>clock_timestamp()-interval '10 minutes' AND s.created_at<=clock_timestamp()
+   AND ((s.auth_version=1 AND NOT EXISTS (SELECT FROM auth_v2_policy WHERE account=u.id))
+     OR (s.auth_version=2 AND EXISTS (
+       SELECT FROM auth_v2_manifests m WHERE m.account=u.id AND m.device=s.auth_v2_device
+       AND NOT EXISTS (SELECT FROM auth_v2_revocations WHERE device=m.device)
+       AND NOT EXISTS (SELECT FROM auth_v2_policy WHERE account=u.id AND generation>m.generation))))
+   FOR UPDATE OF s) FOR UPDATE OF u,i`,
               [
                 account,
                 code,

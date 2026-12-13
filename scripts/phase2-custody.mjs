@@ -28,9 +28,13 @@ try {
   let last;
   for (const leaf of [path + "/first", path + "/next"]) {
     provision("issue", root, leaf);
-    const service = await loadService(leaf);
+    delete process.env.QS_V2_SERVICE_B64;
+    process.env.QS_V2_SERVICE_FILE = leaf;
+    const service = await loadService();
     equal(service.pub, await certifiedService(pq, service.certificate, pin));
-    equal(service.pub, (await loadService(leaf)).pub);
+    delete process.env.QS_V2_SERVICE_FILE;
+    process.env.QS_V2_SERVICE_B64 = readFileSync(leaf).toString("base64");
+    equal(service.pub, (await loadService()).pub);
     if (last) check(!Buffer.from(last).equals(service.pub));
     last = service.pub;
   }

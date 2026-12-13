@@ -16,14 +16,25 @@ export function pool(workerData, size = 2) {
       slot.worker.postMessage(slot.job.args);
     }
   }
-  function spawn() {
-    const worker = new Worker(new URL("./server-worker.mjs", import.meta.url), {
-      workerData,
-      env: {},
-    });
+  function replace(delay) {
+    setTimeout(() => spawn(Math.min(delay * 2, 10000)), delay).unref();
+  }
+  function spawn(delay = 100) {
+    if (workers.size >= size) return;
+    let worker;
+    try {
+      worker = new Worker(new URL("./server-worker.mjs", import.meta.url), {
+        workerData,
+        env: {},
+      });
+    } catch {
+      replace(delay);
+      return;
+    }
     const slot = { worker };
     workers.add(slot);
     worker.on("message", ({ value, failed }) => {
+      delay = 100;
       if (failed) slot.job.reject(Error());
       else slot.job.resolve(value);
       slot.job = null;
@@ -33,10 +44,12 @@ export function pool(workerData, size = 2) {
     worker.on("error", () => {});
     worker.on("exit", () => {
       workers.delete(slot);
+      replace(delay);
       slot.job?.reject(Error());
       if (!workers.size) for (const job of queue.splice(0)) job.reject(Error());
     });
     worker.unref();
+    drain();
   }
   for (let i = 0; i < size; i++) spawn();
   return (...args) =>
@@ -50,7 +63,7 @@ export function pool(workerData, size = 2) {
 export function productionV2(db, requireAuth) {
   let ready;
   async function setup() {
-    const service = await loadService(process.env.QS_V2_SERVICE_FILE);
+    const service = await loadService();
     const wasm = readFileSync(
       new URL(
         import.meta.url.endsWith("/index.mjs")
@@ -65,7 +78,8 @@ export function productionV2(db, requireAuth) {
     return authV2({ db, requireAuth, service, wasm, stateKey, run });
   }
   return async (req, res, next) => {
-    if (!process.env.QS_V2_SERVICE_FILE) return res.status(404).end();
+    if (!process.env.QS_V2_SERVICE_FILE && !process.env.QS_V2_SERVICE_B64)
+      return res.status(404).end();
     try {
       ready ??= setup();
       (await ready)(req, res, next);

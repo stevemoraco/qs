@@ -76,6 +76,7 @@
   },
   "dependencies": {
     "@mediapipe/face_detection": "0.4.1646425229",
+    "@noble/hashes": "2.2.0",
     "@noble/post-quantum": "^0.6.1"
   }
 }

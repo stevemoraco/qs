@@ -1,3 +1,4 @@
+import { sha256 } from "@noble/hashes/sha2.js";
 const TOKEN_KEY = "qs_token";
 const AUTH_HANDLE_KEY = "qs_auth_handle";
 const LAST_HANDLE_KEY = "qs_last_handle";
@@ -77,12 +78,15 @@ export function normalizeIdentityHandle(value: string): string {
   return value.trim().replace(/^[@#]+/, "").toLowerCase();
 }
 
-export async function hashIdentityCode(value: string): Promise<string> {
+export function identityDigest(value: string): string {
   const normalized = normalizeIdentityHandle(value);
   if (/^[a-f0-9]{64}$/.test(normalized)) return normalized;
   const input = new TextEncoder().encode(`quantumshield-identity-v1:${normalized}`);
-  const digest = await crypto.subtle.digest("SHA-256", input);
-  return bytesToHex(new Uint8Array(digest));
+  return bytesToHex(sha256(input));
+}
+
+export async function hashIdentityCode(value: string): Promise<string> {
+  return identityDigest(value);
 }
 
 function getCookie(name: string): string | null {

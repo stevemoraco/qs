@@ -583,6 +583,9 @@ importers:
       '@mediapipe/face_detection':
         specifier: 0.4.1646425229
         version: 0.4.1646425229
+      '@noble/hashes':
+        specifier: 2.2.0
+        version: 2.2.0
       '@noble/post-quantum':
         specifier: ^0.6.1
         version: 0.6.1
