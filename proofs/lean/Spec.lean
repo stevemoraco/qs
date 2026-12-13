@@ -117,3 +117,49 @@ theorem enrollment_preserves (a : Account) (fresh proofs : Bool) (login : Nat) :
 #print axioms enrollment_denied
 #print axioms enrollment_preserves
 end Shield
+
+namespace Shield.AuthV2
+
+-- Abstract verifier outputs. No assumption about computational independence.
+structure Evidence where
+  shake : Bool
+  sha2 : Bool
+  mlDsa : Bool
+  mc : Bool
+  frodo : Bool
+  hqc : Bool
+  mlKem : Bool
+  pinned : Bool
+  finished : Bool
+  p256 : Bool
+
+def accept (e : Evidence) (spent : Bool) : Bool :=
+  e.shake && e.sha2 && e.mlDsa && e.mc && e.frodo && e.hqc && e.mlKem &&
+  e.pinned && e.finished && !e.p256 && !spent
+
+theorem mandatory (e : Evidence) (spent : Bool) (h : accept e spent = true) :
+    e.shake ∧ e.sha2 ∧ e.mlDsa ∧ e.mc ∧ e.frodo ∧ e.hqc ∧ e.mlKem ∧
+    e.pinned ∧ e.finished ∧ e.p256 = false ∧ spent = false := by
+  simpa [accept, and_assoc] using h
+
+def consume (e : Evidence) (spent : Bool) := spent || accept e spent
+
+theorem no_replay (first next : Evidence) (spent : Bool)
+    (h : accept first spent = true) : accept next (consume first spent) = false := by
+  simp [consume, h]
+  simp [accept]
+
+-- Ordered fixed-width inputs to the KDF, before hashing.
+abbrev Inputs := Fin 208 → UInt8
+def bind (mc : Inputs) (f : Fin 21696 → UInt8) (h : Fin 14421 → UInt8)
+    (m : Fin 1568 → UInt8) := (mc,f,h,m)
+
+theorem binding (a b : Inputs) (f g h i m n)
+    (eq : bind a f h m = bind b g i n) : a = b ∧ f = g ∧ h = i ∧ m = n := by
+  simpa [bind] using eq
+
+example : accept ⟨true,true,true,true,true,true,true,true,true,false⟩ false = true := rfl
+#print axioms mandatory
+#print axioms no_replay
+#print axioms binding
+end Shield.AuthV2

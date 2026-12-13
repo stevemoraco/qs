@@ -133,3 +133,51 @@ law login_only:
   for old: List<Nat>
   for login: Nat
   {enroll(True{}, True{}, Account{k,m,old}, login) == Account{k,m,Con{login,old}} : Archive}
+
+# Inputs in order: SHAKE, SHA2, ML-DSA, McEliece, salted Frodo, HQC-5,
+# ML-KEM, pinned origin and mutual Finished. The verifier supplies the bits.
+def auth_v2(spent: Bool, curve256: Bool, a: Bool, b: Bool, c: Bool, d: Bool, e: Bool, f: Bool, g: Bool, pin: Bool, mac: Bool) -> Bool:
+  match spent:
+    case True{}: False{}
+    case False{}:
+      match curve256:
+        case True{}: False{}
+        case False{}:
+          Bool.and(a, Bool.and(b, Bool.and(c, Bool.and(d, Bool.and(e, Bool.and(f, Bool.and(g, Bool.and(pin, mac))))))))
+
+law v2_positive:
+  {auth_v2(False{},False{},True{},True{},True{},True{},True{},True{},True{},True{},True{}) == True{} : Bool}
+
+law v2_replay:
+  for x: Bool
+  {auth_v2(True{},x,True{},True{},True{},True{},True{},True{},True{},True{},True{}) == False{} : Bool}
+
+law v2_forbidden:
+  {auth_v2(False{},True{},True{},True{},True{},True{},True{},True{},True{},True{},True{}) == False{} : Bool}
+
+law v2_shake:
+  {auth_v2(False{},False{},False{},True{},True{},True{},True{},True{},True{},True{},True{}) == False{} : Bool}
+
+law v2_sha2:
+  {auth_v2(False{},False{},True{},False{},True{},True{},True{},True{},True{},True{},True{}) == False{} : Bool}
+
+law v2_mldsa:
+  {auth_v2(False{},False{},True{},True{},False{},True{},True{},True{},True{},True{},True{}) == False{} : Bool}
+
+law v2_mc:
+  {auth_v2(False{},False{},True{},True{},True{},False{},True{},True{},True{},True{},True{}) == False{} : Bool}
+
+law v2_frodo:
+  {auth_v2(False{},False{},True{},True{},True{},True{},False{},True{},True{},True{},True{}) == False{} : Bool}
+
+law v2_hqc:
+  {auth_v2(False{},False{},True{},True{},True{},True{},True{},False{},True{},True{},True{}) == False{} : Bool}
+
+law v2_mlkem:
+  {auth_v2(False{},False{},True{},True{},True{},True{},True{},True{},False{},True{},True{}) == False{} : Bool}
+
+law v2_origin:
+  {auth_v2(False{},False{},True{},True{},True{},True{},True{},True{},True{},False{},True{}) == False{} : Bool}
+
+law v2_finished:
+  {auth_v2(False{},False{},True{},True{},True{},True{},True{},True{},True{},True{},False{}) == False{} : Bool}
