@@ -15,7 +15,7 @@ async function buildAll() {
   await rm(distDir, { recursive: true, force: true });
   await mkdir(distDir, { recursive: true });
   const wasm = path.resolve(artifactDir, "../../lib/auth-v2/core.wasm");
-  await copyFile(wasm, path.join(distDir, "core.wasm")).catch(e => { if (e.code !== "ENOENT" || process.env.QS_V2_SERVICE_FILE) throw e; });
+  await copyFile(wasm, path.join(distDir, "core.wasm"));
 
   await esbuild({
     entryPoints: {index:path.resolve(artifactDir, "src/index.ts"),"server-worker":path.resolve(artifactDir, "../../lib/auth-v2/server-worker.mjs")},
