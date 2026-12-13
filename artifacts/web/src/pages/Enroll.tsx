@@ -2,7 +2,13 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { enrollDevice, isAuthenticated, markFreshLoginVerified, setAuthHandle, setToken } from "@/lib/auth";
 
+import AuthV2 from "./AuthV2";
+
 export default function Enroll() {
+  return import.meta.env.MODE === "auth-v2-stage" ? <AuthV2 action="enroll" /> : <LegacyEnroll />;
+}
+
+function LegacyEnroll() {
   const signedIn = isAuthenticated();
   const [usePasscode, setUsePasscode] = useState(!signedIn);
   const [pending, setPending] = useState(false);

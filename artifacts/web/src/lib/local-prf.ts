@@ -32,3 +32,31 @@ export async function localWrapFactor(
     ? new Uint8Array(factor.buffer, factor.byteOffset, factor.byteLength)
     : new Uint8Array(factor);
 }
+
+export async function createLocalFactor() {
+  if (location.origin !== "https://grp.chat") throw Error("Unavailable");
+  const random = () => crypto.getRandomValues(new Uint8Array(32));
+  const credential = (await navigator.credentials.create({
+    publicKey: {
+      rp: { name: "Quantum Group Chat local vault", id: "grp.chat" },
+      user: { id: random(), name: "Local vault", displayName: "Local vault" },
+      challenge: random(),
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+      authenticatorSelection: {
+        authenticatorAttachment: "platform",
+        userVerification: "required",
+      },
+      extensions: { prf: {} },
+      attestation: "none",
+    },
+  })) as PublicKeyCredential | null;
+  if (
+    credential?.authenticatorAttachment !== "platform" ||
+    !credential.getClientExtensionResults().prf?.enabled
+  )
+    throw Error("Unavailable");
+  return {
+    credential: Array.from(new Uint8Array(credential.rawId)),
+    input: Array.from(random()),
+  };
+}

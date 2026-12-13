@@ -65,7 +65,13 @@ const LOGIN_PRIVACY_FEATURES = [
   { icon: Shield, label: "Fresh device sessions are issued and invalidated on logout" },
 ];
 
+import AuthV2 from "./AuthV2";
+
 export default function Login() {
+  return import.meta.env.MODE === "auth-v2-stage" ? <AuthV2 action="login" /> : <LegacyLogin />;
+}
+
+function LegacyLogin() {
   const [, setLocation] = useLocation();
   const [phrase, setPhrase] = useState("");
   const [handle, setHandle] = useState("");

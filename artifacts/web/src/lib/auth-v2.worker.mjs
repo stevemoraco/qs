@@ -108,9 +108,32 @@ async function vault(account, write) {
   }
 }
 async function run(pq, input) {
-  const { account, phrase, legacy, authorization, pin } = input;
+  const { account, phrase, authorization, pin } = input;
   const id = exact(utf(account), 36);
   if (input.action === "enroll") {
+    const bytes = utf(phrase);
+    const material = await crypto.subtle.importKey(
+      "raw",
+      bytes,
+      "PBKDF2",
+      false,
+      ["deriveBits"],
+    );
+    bytes.fill(0);
+    const seed = new Uint8Array(
+      await crypto.subtle.deriveBits(
+        {
+          name: "PBKDF2",
+          salt: exact(input.salt, 32),
+          iterations: 600000,
+          hash: "SHA-256",
+        },
+        material,
+        256,
+      ),
+    );
+    const legacy = ml_dsa87.keygen(seed);
+    seed.fill(0);
     const user = generate(pq),
       root = generate(pq, 3),
       device = random(32);
@@ -177,7 +200,17 @@ async function run(pq, input) {
       pq,
       { pub, sk: split(raw, secretSizes) },
       m,
-      exact(input.servicePub, publicSize),
+      exact(
+        new Uint8Array(
+          await (
+            await fetch("/auth-v2/service.bin", {
+              redirect: "error",
+              cache: "force-cache",
+            })
+          ).arrayBuffer(),
+        ),
+        publicSize,
+      ),
       pin,
       hello,
       challenge,

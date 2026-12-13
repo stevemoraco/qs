@@ -1,7 +1,10 @@
 import { chromium } from "playwright-core";
 import { PGlite } from "@electric-sql/pglite";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { readFileSync, mkdtempSync } from "node:fs";
 import { once } from "node:events";
 import assert from "node:assert/strict";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
@@ -16,11 +19,20 @@ import {
 const require = createRequire(
   new URL("../artifacts/api-server/package.json", import.meta.url),
 );
-const { build } = require("esbuild");
+
 const express = require("express");
 const read = (file) => readFileSync(new URL("../" + file, import.meta.url));
 const wasm = read("lib/auth-v2/core.wasm");
-const legacy = ml_dsa87.keygen();
+const salt = crypto.getRandomValues(new Uint8Array(32));
+const legacy = ml_dsa87.keygen(
+  (await import("node:crypto")).pbkdf2Sync(
+    "synthetic long phrase for tests",
+    salt,
+    600000,
+    32,
+    "sha256",
+  ),
+);
 const account = crypto.randomUUID();
 const db = new PGlite();
 const app = express();
@@ -60,24 +72,25 @@ try {
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const local = "http://127.0.0.1:" + server.address().port;
-  const worker = (
-    await build({
-      entryPoints: [
-        new URL("../artifacts/web/src/lib/auth-v2.worker.mjs", import.meta.url)
-          .pathname,
-      ],
-      bundle: true,
-      write: false,
-      format: "esm",
-    })
-  ).outputFiles[0].contents;
+  const stage = mkdtempSync(tmpdir() + "/qs-v2-ui-");
+  execFileSync(
+    "./node_modules/.bin/vite",
+    ["build", "--mode", "auth-v2-stage", "--outDir", stage],
+    {
+      cwd: new URL("../artifacts/web/", import.meta.url),
+      env: {
+        ...process.env,
+        VITE_QS_SERVICE_SHA512: hex(await hash(service.pub)),
+      },
+      stdio: "ignore",
+    },
+  );
   const assets = new Map([
-    ["/worker.mjs", Buffer.from(worker)],
     ["/core.mjs", read("lib/auth-v2/core.mjs")],
     ["/kat.mjs", read("lib/auth-v2/kat.mjs")],
     ["/kat.txt", read("lib/auth-v2/kat.txt")],
     ["/auth-v2/core.wasm", wasm],
-    ["/service", Buffer.from(service.pub)],
+    ["/auth-v2/service.bin", Buffer.from(service.pub)],
   ]);
   browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome",
@@ -100,6 +113,12 @@ try {
         contentType: "text/html",
         body: "<!doctype html><title>Fixture</title>",
       });
+    if (path === "/login" || path === "/enroll")
+      return route.fulfill({ path: stage + "/index.html" });
+    if (/^\/assets\/[a-zA-Z0-9_.-]+$/.test(path))
+      return route.fulfill({ path: stage + path });
+    if (path === "/api/auth/me")
+      return route.fulfill({ json: { id: account } });
     if (assets.has(path))
       return route.fulfill({
         contentType: path.endsWith(".mjs")
@@ -137,54 +156,33 @@ try {
     );
   });
   console.log(browser.version(), "KAT", JSON.stringify(timings));
-  const pin = Array.from(await hash(service.pub));
+  const handle = createHash("sha256")
+    .update("quantumshield-identity-v1:fixture")
+    .digest("hex");
+  await page.evaluate(
+    ({ handle, salt }) => {
+      sessionStorage.setItem("qs_token", crypto.randomUUID());
+      localStorage.setItem("qs.auth.v1." + handle, salt);
+    },
+    { handle, salt: Buffer.from(salt).toString("base64") },
+  );
   async function run(action, mutation) {
     change = mutation;
     changed = false;
     const start = performance.now();
-    const ok = await page.evaluate(
-      async ({ account, action, pin, pk, sk }) => {
-        const servicePub = new Uint8Array(
-          await (await fetch("/service")).arrayBuffer(),
-        );
-        return new Promise((resolve, reject) => {
-          const w = new Worker("/worker.mjs", { type: "module" });
-          const timeout = setTimeout(() => {
-            w.terminate();
-            reject(Error("timeout"));
-          }, 90000);
-          w.onerror = () => {
-            clearTimeout(timeout);
-            reject(Error("worker"));
-          };
-          w.onmessage = (e) => {
-            clearTimeout(timeout);
-            resolve(e.data);
-          };
-          w.postMessage(
-            {
-              action,
-              account,
-              phrase: "synthetic long phrase for tests",
-              legacy: {
-                publicKey: Uint8Array.from(pk),
-                secretKey: Uint8Array.from(sk),
-              },
-              servicePub,
-              pin: Uint8Array.from(pin),
-            },
-            [servicePub.buffer],
-          );
-        });
-      },
-      {
-        action,
-        account,
-        pin,
-        pk: Array.from(legacy.publicKey),
-        sk: action === "enroll" ? Array.from(legacy.secretKey) : [],
-      },
-    );
+    await page.goto(origin + "/" + action);
+    await page.locator("input[name=handle]").fill("fixture");
+    await page
+      .locator("input[name=phrase]")
+      .fill("synthetic long phrase for tests");
+    await page.locator("form button").click();
+    const status = page.locator("form [role=status]");
+    await status
+      .filter({
+        hasText: /Device staged|Both sides confirmed|Verification failed/,
+      })
+      .waitFor({ timeout: 90000 });
+    const ok = !(await status.innerText()).includes("failed");
     if (mutation) assert(changed);
     console.log(
       action,
