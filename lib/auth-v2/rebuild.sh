@@ -28,8 +28,8 @@ chmod +x war wranlib wcc
 bash compile native
 bash compile wasm2 -DOQS_EMBEDDED_BUILD=ON -DCMAKE_SYSTEM_NAME=Generic -DCMAKE_SYSTEM_PROCESSOR=wasm32 -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON -DCMAKE_C_COMPILER=$PWD/wcc -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_AR=$PWD/war -DCMAKE_RANLIB=$PWD/wranlib
 gcc -O3 -Inative/include "$src/core.c" native/lib/liboqs.a -lm -o kat
-./wcc -O3 -mexec-model=reactor -Wl,-z,stack-size=4194304 -Wl,--initial-memory=25165824 -Wl,--max-memory=25165824 -Wl,--export=area -Wl,--export=setup -Wl,--export=run -Iwasm2/include "$src/core.c" wasm2/lib/liboqs.a -o core.wasm
+./wcc -s -O3 -mexec-model=reactor -Wl,-z,stack-size=4194304 -Wl,--initial-memory=25165824 -Wl,--max-memory=25165824 -Wl,--export=area -Wl,--export=setup -Wl,--export=run -Iwasm2/include "$src/core.c" wasm2/lib/liboqs.a -o core.wasm
 ./kat >kat.txt
 cmp "$src/kat.txt" kat.txt
-echo "ae3404ea9652d59d5f7c20c148900983587383a4568abfb909766f747b6a375c  core.wasm" | sha256sum -c -
+echo "196cdbbafa5f095c37af2b4b6cd3092f5e78507ee81a78c96cf4e81b18c11780  core.wasm" | sha256sum -c -
 cp core.wasm "$src/"
