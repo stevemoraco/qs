@@ -1,8 +1,14 @@
+import { chatRegression } from "./phase1-browser.mjs";
+import { serverLookupCode } from "../artifacts/api-server/src/lib/identity-lookup.ts";
+import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
 import { mock } from "node:test";
 import { drizzle } from "drizzle-orm/pglite";
 import * as schema from "@workspace/db/schema";
 import { hashSessionToken } from "../artifacts/api-server/src/lib/session-token.ts";
-import { consumeRateLimit } from "../artifacts/api-server/src/lib/rate-limit.ts";
+import { operations } from "../lib/auth-v2/operations.mjs";
+import { pool } from "../artifacts/api-server/src/routes/auth-v2-pool.mjs";
+import { join } from "../lib/auth-v2/core.mjs";
+import { serviceMessage, sign, random } from "../lib/auth-v2/protocol.mjs";
 import { chromium } from "playwright-core";
 import { PGlite } from "@electric-sql/pglite";
 import { createRequire } from "node:module";
@@ -52,7 +58,7 @@ const app = express();
 let browser, server;
 try {
   await db.exec(`
-    CREATE TABLE users (id uuid PRIMARY KEY, username text, auth_handle_hash text, password_hash text,
+    CREATE TABLE pre_keys(user_id uuid,kem_public_key text,dsa_public_key text,kem_signature text); CREATE TABLE users (id uuid PRIMARY KEY, username text, auth_handle_hash text, password_hash text,
       display_name text, avatar_color text, kem_public_key text, dsa_public_key text,
       camera_guard_default boolean DEFAULT false, created_at timestamptz DEFAULT now());
     CREATE TABLE sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, token text,
@@ -87,6 +93,17 @@ try {
   assert.throws(() => split(new Uint8Array(21632), [sizes[4][2]]));
   const pq = await engine(wasm),
     service = generate(pq);
+  const root = generate(pq, 3),
+    until = Buffer.alloc(8);
+  until.writeBigUInt64BE(BigInt(Date.now() + 3600000));
+  const pin = await hash(root.pub);
+  service.certificate = join(
+    root.pub,
+    service.pub,
+    until,
+    sign(pq, root.sk, await serviceMessage(service.pub, until)),
+  );
+  const threaded = pool({ wasm, service, pin });
   let fault, faultObserved;
   // Keep ciphertexts, signature bytes and transcript valid. Corrupt only
   // a single server-side shared secret, independently in either direction.
@@ -107,9 +124,12 @@ try {
     "/api/auth/v2",
     authV2({
       db,
-      pq: instrumented,
+      wasm,
+      stateKey: random(32),
+      run: (...args) =>
+        fault ? operations(instrumented, service)(...args) : threaded(...args),
       service,
-      limit: (ip) => consumeRateLimit("test-v2:" + ip, 90, 60000, 60000),
+
       requireAuth,
     }),
   );
@@ -124,7 +144,7 @@ try {
       cwd: new URL("../artifacts/web/", import.meta.url),
       env: {
         ...process.env,
-        VITE_QS_SERVICE_SHA512: hex(await hash(service.pub)),
+        VITE_QS_SERVICE_SHA512: hex(pin),
       },
       stdio: "ignore",
     },
@@ -140,7 +160,32 @@ try {
     executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome",
   });
   const page = await browser.newPage({ serviceWorkers: "block" });
-  let change, last, changed, finishStatus;
+  const me = { username: "sealed", cameraGuardDefault: false },
+    bundle = {};
+  page.on("pageerror", (e) => console.log(e.name));
+  page.on("crash", () => console.log("crash"));
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await cdp.send(
+    "WebAuthn.addVirtualAuthenticator",
+    {
+      options: {
+        protocol: "ctap2",
+        ctap2Version: "ctap2_1",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        hasPrf: true,
+        automaticPresenceSimulation: true,
+      },
+    },
+  );
+  let change,
+    last,
+    changed,
+    finishStatus,
+    downloads = 0;
   const post = (path, body, authorization) =>
     fetch(local + path, {
       method: "POST",
@@ -161,9 +206,14 @@ try {
         contentType: "text/html",
         body: "<!doctype html><title>Fixture</title>",
       });
-    if (path === "/login" || path === "/enroll")
+    if (
+      path === "/checkout" ||
+      path === "/register" ||
+      path === "/login" ||
+      path === "/enroll"
+    )
       return route.fulfill({ path: stage + "/index.html" });
-    if (/^\/assets\/[a-zA-Z0-9_.-]+$/.test(path))
+    if (/^\/(?:assets|guard)\/[a-zA-Z0-9_.-]+$/.test(path))
       return route.fulfill({ path: stage + path });
     if (path === "/api/auth/me") {
       const me = await fetch(local + path, {
@@ -183,6 +233,16 @@ try {
         body: assets.get(path),
       });
     if (!path.startsWith("/api/auth/v2/")) return route.abort();
+    if (path.endsWith("/vault")) downloads++;
+    if (req.method() === "GET") {
+      const res = await fetch(local + path);
+      return route.fulfill({
+        status: res.status,
+        body: Buffer.from(await res.arrayBuffer()),
+        contentType: res.headers.get("content-type"),
+      });
+    }
+
     const body = req.postDataBuffer();
     if (path.endsWith("/finish")) {
       last = body;
@@ -192,6 +252,20 @@ try {
       }
     }
     const res = await post(path, body, req.headers().authorization);
+    if (!res.ok) console.log(path, res.status);
+    if (res.ok && path.endsWith("/register")) {
+      const {
+        rows: [row],
+      } = await db.query(
+        "SELECT user_id,kem_public_key,dsa_public_key,kem_signature FROM pre_keys",
+      );
+      Object.assign(bundle, {
+        kemPublicKey: row.kem_public_key,
+        dsaPublicKey: row.dsa_public_key,
+        kemSignature: row.kem_signature,
+      });
+      Object.assign(me, bundle, { id: row.user_id });
+    }
     if (path.endsWith("/finish")) finishStatus = res.status;
     const data = Buffer.from(await res.arrayBuffer());
     if (res.ok && path.endsWith("/" + change?.[0])) {
@@ -213,16 +287,6 @@ try {
     );
   });
   console.log(browser.version(), "KAT", JSON.stringify(timings));
-  const handle = createHash("sha256")
-    .update("quantumshield-identity-v1:fixture")
-    .digest("hex");
-  await page.evaluate(
-    ({ handle, salt, owner }) => {
-      sessionStorage.setItem("qs_token", owner);
-      localStorage.setItem("qs.auth.v1." + handle, salt);
-    },
-    { handle, owner, salt: Buffer.from(salt).toString("base64") },
-  );
   async function run(action, mutation) {
     change = mutation;
     changed = false;
@@ -230,18 +294,23 @@ try {
     finishStatus = undefined;
     if (page.url() !== origin + "/" + action)
       await page.goto(origin + "/" + action);
-    await page.locator("input[name=handle]").fill("fixture");
     await page
-      .locator("input[name=phrase]")
-      .fill("synthetic long phrase for tests");
+      .locator("input[name=handle]")
+      .fill(action === "enroll" ? "existing" : "fixture");
+    assert.equal(await page.locator("input[type=password]").count(), 0);
     await page.locator("form button").click();
-    const status = page.locator("form [role=status]");
-    await status
-      .filter({
-        hasText: /Device staged|Both sides confirmed|Verification failed/,
-      })
-      .waitFor({ timeout: 90000 });
-    const ok = !(await status.innerText()).includes("failed");
+    const ok = await Promise.race([
+      page
+        .waitForFunction(() => location.pathname === "/app", null, {
+          timeout: 90000,
+        })
+        .then(() => true),
+      page
+        .locator("form [role=status]")
+        .filter({ hasText: /Couldn/ })
+        .waitFor({ timeout: 90000 })
+        .then(() => false),
+    ]);
     if (mutation) assert(changed);
     if (mutation?.[0] === "request" || fault) assert.equal(finishStatus, 401);
     console.log(
@@ -253,8 +322,35 @@ try {
     );
     return ok;
   }
-  assert(await run("enroll"));
-  await page.reload();
+  await chatRegression(page, me, bundle, () => run("register"));
+  page.setDefaultTimeout(30000);
+  const before = (
+    await db.query("SELECT count(*)::int n FROM sessions WHERE auth_version=2")
+  ).rows[0].n;
+  assert(before >= 1);
+  await page.goto(origin);
+  assert(
+    !(await page.evaluate(async () =>
+      (await indexedDB.databases()).some(
+        (d) => d.name === "quantumshield-keyring",
+      ),
+    )),
+  );
+  await cdp.send("Storage.clearDataForOrigin", {
+    origin,
+    storageTypes: "indexeddb,local_storage",
+  });
+  await page.evaluate(() => sessionStorage.clear());
+  assert(await run("login"));
+  assert.equal(downloads, 1);
+  assert.equal(
+    (
+      await db.query(
+        "SELECT count(*)::int n FROM sessions WHERE auth_version=2",
+      )
+    ).rows[0].n,
+    before + 1,
+  );
   assert(await run("login"));
   assert.equal((await post("/api/auth/v2/login/finish", last)).status, 401);
   for (const [side, start] of [
@@ -307,6 +403,68 @@ try {
       )
     ).rows[0].n,
     1,
+  );
+  await cdp.send("WebAuthn.clearCredentials", { authenticatorId });
+  const kem = ml_kem1024.keygen(),
+    dsa = ml_dsa87.keygen();
+  const b64 = (b) => Buffer.from(b).toString("base64");
+  await db.query(
+    "UPDATE users SET kem_public_key=$2,dsa_public_key=$3 WHERE id=$1",
+    [account, b64(kem.publicKey), b64(dsa.publicKey)],
+  );
+  await db.query(
+    "INSERT INTO identity_codes(owner_user_id,code) VALUES($1,$2)",
+    [account, serverLookupCode("existing")],
+  );
+  await page.goto(origin);
+  await page.evaluate(
+    ({ owner, keys }) =>
+      new Promise((resolve, reject) => {
+        sessionStorage.clear();
+        sessionStorage.setItem("qs_token", owner);
+        const req = indexedDB.open("quantumshield-keyring", 1);
+        req.onupgradeneeded = () => req.result.createObjectStore("keys");
+        req.onsuccess = () => {
+          const tx = req.result.transaction("keys", "readwrite");
+          for (const [k, v] of Object.entries(keys))
+            tx.objectStore("keys").put(v, k);
+          tx.oncomplete = () => {
+            req.result.close();
+            resolve();
+          };
+          tx.onabort = reject;
+        };
+      }),
+    {
+      owner,
+      keys: {
+        qs_kem_sk: b64(kem.secretKey),
+        qs_kem_pk: b64(kem.publicKey),
+        qs_dsa_sk: b64(dsa.secretKey),
+        qs_dsa_pk: b64(dsa.publicKey),
+      },
+    },
+  );
+  assert(await run("enroll"));
+  await page.goto(origin);
+  assert(await run("enroll"));
+  assert.equal(
+    (
+      await db.query(
+        "SELECT count(*)::int n FROM auth_v2_manifests WHERE account=$1",
+        [account],
+      )
+    ).rows[0].n,
+    2,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT count(*)::int n FROM auth_v2_policy WHERE account=$1",
+        [account],
+      )
+    ).rows[0].n,
+    0,
   );
   console.log(
     "PASS migration replay, component rejection, replay, confirmation and revocation",

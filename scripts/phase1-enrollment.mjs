@@ -20,6 +20,13 @@ const pg = new PGlite();
 const db = drizzle(pg, { schema });
 mock.module("@workspace/db", { exports: { ...schema, db } });
 const { default: router } = await import("../artifacts/api-server/src/routes/auth.ts");
+// Exercise the original v1 client directly in Chromium. Its retired forms
+// must never be compiled into the shipped signup and login pages.
+const { buildSync } = createRequire(new URL("../artifacts/api-server/package.json", import.meta.url))("esbuild");
+const legacyClient = buildSync({
+  entryPoints: [path.resolve(import.meta.dirname, "../artifacts/web/src/lib/auth.ts")],
+  bundle: true, platform: "browser", format: "iife", globalName: "legacyClient", write: false,
+}).outputFiles[0].text;
 const root = path.resolve(import.meta.dirname, "../artifacts/web/dist/public");
 const random = () => randomBytes(32).toString("hex");
 const b64 = bytes => Buffer.from(bytes).toString("base64");
@@ -107,12 +114,12 @@ async function exercise(mode) {
   });
   await page.goto("https://shield.invalid/enroll");
   if (mode === "passcode") {
-    await page.fill('[name="handle"]', alias);
-    await page.fill('[name="passcode"]', passcode);
-    await page.fill('[name="phrase"]', phrase);
-    await page.fill('[name="confirm"]', phrase);
-    await page.click('button[type="submit"]');
-    await page.getByRole("alert").filter({hasText: "original browser"}).waitFor();
+    await page.addScriptTag({content:legacyClient});
+    const missing = await page.evaluate(async ([name,secret,code])=>{
+      try { await legacyClient.enrollDevice(name,secret,code); return false; }
+      catch(e){return e.message.includes("original browser");}
+    },[alias,phrase,passcode]);
+    assert(missing);
     assert.equal(additions, 0);
     assert.ok(await page.evaluate(() => !Object.keys(localStorage).some(k => k.startsWith("qs.auth.v1."))));
     console.log("ok - missing keyring stops enrollment without saving a login");
@@ -133,12 +140,12 @@ async function exercise(mode) {
     });
   }, {keys, initial: mode === "session" ? token : null});
   await page.reload();
-  await page.fill('[name="handle"]', alias);
-  if (mode === "passcode") await page.fill('[name="passcode"]', passcode);
-  await page.fill('[name="phrase"]', phrase);
-  await page.fill('[name="confirm"]', phrase);
-  await page.click('button[type="submit"]');
-  await page.waitForURL("**/app");
+  await page.addScriptTag({content:legacyClient});
+  await page.evaluate(async ([name,secret,code])=>{
+    const auth=await legacyClient.enrollDevice(name,secret,code??undefined);
+    legacyClient.setToken(auth.token);
+  },[alias,phrase,mode==="passcode"?passcode:null]);
+  await page.goto("https://shield.invalid/app");
   await page.getByTestId("button-logout").waitFor();
   assert.equal(additions, 1);
   assert.equal(verified, 1);
@@ -151,9 +158,12 @@ async function exercise(mode) {
 
   await page.evaluate(() => sessionStorage.clear());
   await page.goto("https://shield.invalid/login");
-  await page.getByTestId("input-handle").fill(alias);
-  await page.fill("input[type=password]", phrase);
-  await page.getByTestId("button-submit").click();
+  await page.addScriptTag({content:legacyClient});
+  await page.evaluate(async ([name,secret])=>{
+    const auth=await legacyClient.authenticateDevice(name,secret);
+    legacyClient.setToken(auth.token);
+  },[alias,phrase]);
+  await page.goto("https://shield.invalid/app");
   await page.getByTestId("button-logout").waitFor();
   assert.equal(verified, 2);
   const saved = await page.evaluate(async () => new Promise(resolve => {
