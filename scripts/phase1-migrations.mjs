@@ -5,6 +5,9 @@ import { plans } from "../artifacts/web/src/lib/plans.ts";
 
 const db = new PGlite();
 try {
+  assert.deepEqual(plans.map(p => [p.id, p.usdCents, p.isDefault]), [
+    ["QS_YEAR_V1", 99700, true], ["QS_MON_V1", 9900, false],
+  ]);
   await db.exec(`
     CREATE TABLE users (id integer PRIMARY KEY);
     CREATE TABLE rooms (id integer PRIMARY KEY);

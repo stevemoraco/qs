@@ -198,8 +198,11 @@ try {
   stage = "billing disclosure";
   await page.goto("https://shield.invalid/checkout");
   await page.getByText("ALL SALES FINAL · NO REFUNDS").waitFor();
+  await page.getByText(/There is no automatic debit/).waitFor();
+  assert.equal(await page.locator("input:checked").inputValue(), "QS_YEAR_V1");
   assert.ok(await page.getByRole("radio", { name: /997/ }).isChecked());
   await page.getByRole("radio", { name: /99\/month/ }).check();
+  assert.equal(await page.locator("input:checked").inputValue(), "QS_MON_V1");
   await page.getByRole("link", { name: "Subscription terms of service" }).click();
   await page.getByText("ALL SALES FINAL · NO REFUNDS").waitFor();
   assert.equal(await page.locator("form").count(), 0);

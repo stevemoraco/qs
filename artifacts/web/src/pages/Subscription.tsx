@@ -9,6 +9,8 @@ export default function Subscription({ terms = false }: { terms?: boolean }) {
       <Link href="/" className="text-primary text-sm">← Quantum Group Chat</Link>
       <h1 className="text-3xl font-semibold">{terms ? "Subscription terms of service" : "Checkout preview"}</h1>
       <p>Paid subscriptions are unavailable during testing. No payment will be collected.</p>
+      <p>Each term will be prepaid. Renewing will require a new payment. There is no automatic debit.
+        Blind access vouchers are planned and are unavailable during testing.</p>
       <fieldset className="grid gap-3">
         <legend className="mb-3 text-sm text-muted-foreground">Subscription price in USD before applicable taxes</legend>
         {plans.map(plan => (

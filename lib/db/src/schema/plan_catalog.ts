@@ -8,6 +8,6 @@ export const planCatalog = pgTable("plan_catalog", {
 }, table => [
   check("plan_catalog_v1", sql`
     (${table.id} = 'QS_YEAR_V1' AND ${table.usdCents} = 99700 AND ${table.isDefault}) OR
-    (${table.id} = 'QS_MONTH_V1' AND ${table.usdCents} = 9900 AND NOT ${table.isDefault})
+    (${table.id} = 'QS_MON_V1' AND ${table.usdCents} = 9900 AND NOT ${table.isDefault})
   `),
 ]);
