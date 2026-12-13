@@ -35,7 +35,7 @@ const uuid = (b) => {
   check(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s));
   return s;
 };
-async function transaction(db, fn) {
+export async function transaction(db, fn) {
   if (db.transaction) return db.transaction(fn);
   const client = await db.connect();
   try {
@@ -54,6 +54,10 @@ async function transaction(db, fn) {
 export function authV2({ db, run, service, wasm, stateKey, requireAuth }) {
   exact(stateKey, 32);
   const router = express.Router();
+  const fingerprints = Promise.all([
+    hash(service.certificate.subarray(0, 2720)),
+    hash(service.pub),
+  ]).then(([root, leaf]) => ({ rootSha512: hex(root), leafSha512: hex(leaf) }));
   const fail = (res) => res.status(401).end();
   async function limit(scope, value, max) {
     const key = createHmac("sha256", stateKey)
@@ -92,6 +96,8 @@ export function authV2({ db, run, service, wasm, stateKey, requireAuth }) {
     try {
       await limit("ip", req.ip, 180);
       await prune();
+      if (req.method === "GET" && req.path === "/bootstrap")
+        return res.json(await fingerprints);
       if (req.method === "GET" && req.path === "/core.wasm")
         return res.type("application/wasm").send(Buffer.from(wasm));
       if (req.method === "GET" && req.path === "/service.bin")

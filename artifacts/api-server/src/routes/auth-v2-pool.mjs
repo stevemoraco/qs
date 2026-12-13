@@ -1,10 +1,15 @@
 import { Worker } from "node:worker_threads";
 import { readFileSync } from "node:fs";
-import { check } from "../../../../lib/auth-v2/core.mjs";
-import { loadService, custodyKey } from "../../../../lib/auth-v2/custody.mjs";
-import { authV2 } from "./auth-v2.mjs";
+import { check, engine } from "../../../../lib/auth-v2/core.mjs";
+import {
+  configuredCustody,
+  bootstrapCustody,
+  custodyKey,
+} from "../../../../lib/auth-v2/custody.mjs";
+import { authV2, transaction } from "./auth-v2.mjs";
 
 export function pool(workerData, size = 2) {
+  let closed = false;
   const workers = new Set(),
     queue = [];
   function drain() {
@@ -20,7 +25,7 @@ export function pool(workerData, size = 2) {
     setTimeout(() => spawn(Math.min(delay * 2, 10000)), delay).unref();
   }
   function spawn(delay = 100) {
-    if (workers.size >= size) return;
+    if (closed || workers.size >= size) return;
     let worker;
     try {
       worker = new Worker(new URL("./server-worker.mjs", import.meta.url), {
@@ -38,13 +43,14 @@ export function pool(workerData, size = 2) {
       if (failed) slot.job.reject(Error());
       else slot.job.resolve(value);
       slot.job = null;
+      if (closed) void worker.terminate();
       worker.unref();
       drain();
     });
     worker.on("error", () => {});
     worker.on("exit", () => {
       workers.delete(slot);
-      replace(delay);
+      if (!closed) replace(delay);
       slot.job?.reject(Error());
       if (!workers.size) for (const job of queue.splice(0)) job.reject(Error());
     });
@@ -52,18 +58,23 @@ export function pool(workerData, size = 2) {
     drain();
   }
   for (let i = 0; i < size; i++) spawn();
-  return (...args) =>
+  const run = (...args) =>
     new Promise((resolve, reject) => {
-      check(queue.length < 32 && workers.size);
+      check(!closed && queue.length < 32 && workers.size);
       queue.push({ args, resolve, reject });
       drain();
     });
+  run.close = () => {
+    closed = true;
+    for (const job of queue.splice(0)) job.reject(Error());
+    for (const slot of workers) if (!slot.job) void slot.worker.terminate();
+  };
+  return run;
 }
 
 export function productionV2(db, requireAuth) {
-  let ready;
+  let ready, active;
   async function setup() {
-    const service = await loadService();
     const wasm = readFileSync(
       new URL(
         import.meta.url.endsWith("/index.mjs")
@@ -72,20 +83,50 @@ export function productionV2(db, requireAuth) {
         import.meta.url,
       ),
     );
-    const pin = Buffer.from(process.env.QS_V2_ROOT_SHA512, "hex");
-    const stateKey = custodyKey("QS_V2_STATE_KEY");
-    const run = pool({ wasm, service, pin });
-    return authV2({ db, requireAuth, service, wasm, stateKey, run });
+    const pq = await engine(wasm);
+    try {
+      const explicit = [
+        "QS_V2_SERVICE_FILE",
+        "QS_V2_SERVICE_B64",
+        "QS_V2_SERVICE_KEY",
+      ].some((k) => process.env[k] !== undefined);
+      const { service, pin, stateKey, refreshAt } = explicit
+        ? await configuredCustody(pq)
+        : await transaction(db, (tx) => bootstrapCustody(tx, pq));
+      const state =
+        process.env.QS_V2_STATE_KEY !== undefined
+          ? custodyKey("QS_V2_STATE_KEY")
+          : stateKey;
+      const run = pool({ wasm, service, pin });
+      const router = authV2({
+        db,
+        requireAuth,
+        service,
+        wasm,
+        stateKey: state,
+        run,
+      });
+      return { router, refreshAt, run };
+    } finally {
+      pq.destroy();
+    }
   }
   return async (req, res, next) => {
-    if (!process.env.QS_V2_SERVICE_FILE && !process.env.QS_V2_SERVICE_B64)
-      return res.status(404).end();
     try {
-      ready ??= setup();
-      (await ready)(req, res, next);
+      if (!active || Date.now() >= active.refreshAt) {
+        ready ??= setup()
+          .then((nextService) => {
+            active?.run.close();
+            active = nextService;
+          })
+          .finally(() => {
+            ready = undefined;
+          });
+        await ready;
+      }
+      active.router(req, res, next);
     } catch {
-      ready = undefined;
-      res.status(503).end();
+      res.set("Cache-Control", "no-store").status(503).end();
     }
   };
 }

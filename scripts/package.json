@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test:enrollment": "node --experimental-test-module-mocks --import tsx phase1-enrollment.mjs",
-    "test:auth-v2": "node ../lib/auth-v2/kat.mjs && node phase2-interop.mjs && node phase2-custody.mjs && node --experimental-test-module-mocks --import tsx phase2-pool.mjs && LOG_LEVEL=silent NODE_ENV=test node --experimental-test-module-mocks --import tsx phase2-history.mjs && node --experimental-test-module-mocks --import tsx phase2-auth.mjs",
+    "test:auth-v2": "node ../lib/auth-v2/kat.mjs && node phase2-interop.mjs && node phase2-custody.mjs && node phase2-bootstrap.mjs && node --experimental-test-module-mocks --import tsx phase2-pool.mjs && LOG_LEVEL=silent NODE_ENV=test node --experimental-test-module-mocks --import tsx phase2-history.mjs && node --experimental-test-module-mocks --import tsx phase2-auth.mjs",
     "hello": "tsx ./src/hello.ts",
     "smoke:api-behavior": "tsx ./src/smoke-api-behavior.ts",
     "smoke:web-chat": "tsx ./src/smoke-web-chat.ts",

@@ -75,4 +75,10 @@ CREATE TABLE IF NOT EXISTS auth_v2_encrypted_vaults (
  sealed bytea NOT NULL CHECK (octet_length(sealed)=85760),
  UNIQUE(lookup, locator)
 );
+-- One authenticated envelope for the service signing root, leaf and state key.
+CREATE TABLE IF NOT EXISTS auth_v2_custody (
+ singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+ salt bytea NOT NULL CHECK (octet_length(salt)=32),
+ sealed bytea NOT NULL CHECK (octet_length(sealed)>28)
+);
 COMMIT;
