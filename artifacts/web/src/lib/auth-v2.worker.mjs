@@ -1,5 +1,8 @@
+import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
+import { vaultFields, sealedSize } from "../../../../lib/auth-v2/vault.mjs";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import {
+  hex,
   engine,
   exact,
   equal,
@@ -10,6 +13,9 @@ import {
   check,
 } from "../../../../lib/auth-v2/core.mjs";
 import {
+  certifiedService,
+  serviceSize,
+  sessionEnvelope,
   generate,
   random,
   enroll,
@@ -55,51 +61,16 @@ async function post(path, body, authorization) {
   });
   return bounded(
     res,
-    path === "login/begin" ? 72 + ciphertextSize + signatureSize : 64,
+    path === "vault"
+      ? publicSize + sealedSize
+      : path === "login/begin"
+        ? 72 + ciphertextSize + signatureSize
+        : path === "generation"
+          ? 8
+          : path === "session/confirm"
+            ? 188
+            : 64,
   );
-}
-async function wrapKey(phrase, salt) {
-  check(phrase.length >= 16);
-  const bytes = utf(phrase);
-  try {
-    const base = await crypto.subtle.importKey("raw", bytes, "PBKDF2", false, [
-      "deriveBits",
-    ]);
-    const stretched = new Uint8Array(
-      await crypto.subtle.deriveBits(
-        { name: "PBKDF2", salt, iterations: 600000, hash: "SHA-512" },
-        base,
-        256,
-      ),
-    );
-    try {
-      const key = await crypto.subtle.importKey(
-        "raw",
-        stretched,
-        "HKDF",
-        false,
-        ["deriveKey"],
-      );
-      return await crypto.subtle.deriveKey(
-        {
-          name: "HKDF",
-          salt,
-          hash: "SHA-512",
-          info: utf("grp.chat/v2/local-wrap"),
-        },
-        key,
-        { name: "AES-GCM", length: 256 },
-        false,
-        ["encrypt", "decrypt"],
-      );
-    } finally {
-
-      stretched.fill(0);
-
-    }
-  } finally {
-    bytes.fill(0);
-  }
 }
 async function crypt(key, data, aad, seal) {
   const iv = seal ? random(12) : data.subarray(0, 12);
@@ -121,7 +92,7 @@ async function vault(account, write) {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction("devices", write ? "readwrite" : "readonly");
       const store = tx.objectStore("devices");
-      const req = write ? store.add(write, account) : store.get(account);
+      const req = write ? store.put(write, account) : store.get(account);
       tx.oncomplete = () => resolve(req.result);
       tx.onabort = () => reject(Error());
     });
@@ -129,118 +100,168 @@ async function vault(account, write) {
     db.close();
   }
 }
+async function deriveVault(prf, handle) {
+  const base = await crypto.subtle.importKey(
+    "raw",
+    exact(prf, 64),
+    "HKDF",
+    false,
+    ["deriveKey", "deriveBits"],
+  );
+  prf.fill(0);
+  const kdf = (role) => ({
+    name: "HKDF",
+    salt: handle,
+    hash: "SHA-512",
+    info: utf("grp.chat/v2/prf/1/" + role),
+  });
+  const key = await crypto.subtle.deriveKey(
+    kdf("vault"),
+    base,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+  const locator = new Uint8Array(
+    await crypto.subtle.deriveBits(kdf("locator"), base, 256),
+  );
+  const request = join(handle, locator),
+    slot = hex(locator);
+  const aad = async (pub) =>
+    join(utf("grp.chat/v2/vault/1"), request, await hash(pub));
+  return { key, request, slot, aad };
+}
+async function existingRoot(prf, handle, id) {
+  const old = await deriveVault(prf, handle);
+  const [pub, sealed] = split(await post("vault", old.request), [
+    publicSize,
+    sealedSize,
+  ]);
+  const raw = await crypt(old.key, sealed, await old.aad(pub), false);
+  try {
+    const [owner, , , root, ...parts] = split(raw, vaultFields);
+    equal(id, owner);
+    return {
+      messages: parts.slice(-4).map((b) => b.slice()),
+      pub: root.slice(),
+      sk: parts.slice(0, 3).map((b) => b.slice()),
+    };
+  } finally {
+    raw.fill(0);
+  }
+}
 async function run(pq, input) {
-  const { account, phrase, authorization, pin } = input;
-  const id = exact(utf(account), 36);
-  if (input.action === "enroll") {
-    const bytes = utf(phrase);
-    const material = await crypto.subtle.importKey(
-      "raw",
-      bytes,
-      "PBKDF2",
-      false,
-      ["deriveBits"],
-    );
-    bytes.fill(0);
-    const seed = new Uint8Array(
-      await crypto.subtle.deriveBits(
-        {
-          name: "PBKDF2",
-          salt: exact(input.salt, 32),
-          iterations: 600000,
-          hash: "SHA-256",
-        },
-        material,
-        256,
-      ),
-    );
-    const legacy = ml_dsa87.keygen(seed);
-    seed.fill(0);
-    const user = generate(pq),
-      root = generate(pq, 3),
+  const { action, pin, authorization, prf } = input;
+  const handle = exact(utf(input.handle), 64);
+  const { key, request, slot, aad } = await deriveVault(prf, handle);
+  let blob = await vault(slot);
+  if (action !== "login") {
+    check(action === "register" || action === "enroll");
+    const id = exact(utf(input.account), 36),
       device = random(32);
-    const salt = random(32),
-      aad = await manifest(id, device, user.pub, root.pub);
-    const key = random(32);
-    const raw = join(...user.sk);
+    const root = input.previous
+      ? await existingRoot(input.previous, handle, id)
+      : generate(pq, 3);
+    const number = input.previous
+      ? await post("generation", join(id, root.pub))
+      : Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 1);
+    const generation = Number(new DataView(number.buffer).getBigUint64(0));
+    const user = generate(pq);
+    let messages = root.messages ?? input.messages;
+    if (action === "register") {
+      const kem = ml_kem1024.keygen(),
+        dsa = ml_dsa87.keygen();
+      messages = [kem.secretKey, kem.publicKey, dsa.secretKey, dsa.publicKey];
+    }
+    const raw = join(
+      id,
+      device,
+      number,
+      root.pub,
+      ...root.sk,
+      ...user.sk,
+      ...messages,
+    );
     try {
-      const wrapping = await wrapKey(phrase, salt);
-      const vaultKey = await crypto.subtle.importKey(
-        "raw",
-        key,
-        "AES-GCM",
-        false,
-        ["encrypt"],
+      const record = await enroll(pq, id, device, user, root, generation);
+      const sealed = exact(
+        await crypt(key, raw, await aad(user.pub), true),
+        sealedSize,
       );
-      const record = await enroll(pq, id, device, user, root);
-      const proof = ml_dsa87.sign(record, legacy.secretKey, {
-        context: utf("grp.chat/upgrade/v2"),
-      });
-      await vault(account, {
-        device,
-        salt,
-        pub: user.pub,
-        root: root.pub,
-        wrapped: await crypt(wrapping, key, aad, true),
-        sealed: await crypt(vaultKey, raw, aad, true),
+      const [, kem, sk, dsa] = messages;
+      const body = join(
+        request,
+        record,
+        kem,
+        dsa,
+        sealed,
+        ml_dsa87.sign(kem, sk),
+      );
+      const proof = ml_dsa87.sign(await hash(body), sk, {
+        context: utf("grp.chat/" + action + "/v2"),
       });
       equal(
-        await post(
-          "enroll",
-          join(record, legacy.publicKey, proof),
-          authorization,
-        ),
+        await post(action, join(body, proof), authorization),
         await hash(user.pub),
       );
+      blob = join(user.pub, sealed);
     } finally {
-      key.fill(0);
       raw.fill(0);
-      legacy.secretKey.fill(0);
-      for (const sk of [...user.sk, ...root.sk]) sk.fill(0);
+      for (const s of [...root.sk, ...user.sk, ...messages]) s.fill(0);
     }
-    return;
   }
-  check(input.action === "login");
-  const { device, salt, pub, root, wrapped, sealed } = await vault(account);
-  const m = await manifest(id, device, pub, root);
-  const key = await crypt(
-    await wrapKey(phrase, salt),
-    wrapped,
-    m,
-    false,
-  );
-  const vaultKey = await crypto.subtle.importKey("raw", key, "AES-GCM", false, [
-    "decrypt",
-  ]);
-  key.fill(0);
-  const raw = await crypt(vaultKey, sealed, m, false);
+  if (!blob) blob = await post("vault", request);
+  const [pub, sealed] = split(blob, [publicSize, sealedSize]);
+  const raw = await crypt(key, sealed, await aad(pub), false);
   let session;
   try {
+    const [id, device, number, root, ...parts] = split(raw, vaultFields);
+    const generation = Number(
+      new DataView(number.buffer, number.byteOffset, 8).getBigUint64(0),
+    );
+    const m = await manifest(id, device, pub, root, generation);
     const hello = join(device, random(32));
     const challenge = await post("login/begin", hello);
-    const result = await respond(
+    const service = await certifiedService(
       pq,
-      { pub, sk: split(raw, secretSizes) },
-      m,
       await bounded(
-        await fetch("/auth-v2/service.bin", {
+        await fetch("/api/auth/v2/service.bin", {
           redirect: "error",
-          cache: "force-cache",
+          cache: "no-store",
           credentials: "omit",
         }),
-        publicSize,
+        serviceSize,
       ),
       pin,
+    );
+    const result = await respond(
+      pq,
+      { pub, sk: parts.slice(3, 3 + secretSizes.length) },
+      m,
+      service,
+      await hash(service),
       hello,
       challenge,
     );
     session = result.session;
     equal(await post("login/finish", result.packet), session.reply);
     const cid = result.packet.slice(0, 32);
-    equal(
+    const [confirmation, envelope] = split(
       await post("session/confirm", join(cid, await confirm(session.up, cid))),
-      await confirm(session.down, cid),
+      [64, 124],
     );
+    equal(confirmation, await confirm(session.down, cid));
+    const bearer = await sessionEnvelope(session.down, cid, envelope, false);
+    try {
+      await vault(slot, blob);
+      return {
+        account: new TextDecoder().decode(id),
+        token: new TextDecoder().decode(exact(bearer, 96)),
+        messages: parts.slice(-4).map((b) => b.slice()),
+      };
+    } finally {
+      bearer.fill(0);
+    }
   } finally {
     raw.fill(0);
     session?.up.fill(0);
@@ -255,15 +276,14 @@ self.onmessage = async ({ data }) => {
     check(location.origin === origin);
     pq = await engine(
       await bounded(
-        await fetch("/auth-v2/core.wasm", {
+        await fetch("/api/auth/v2/core.wasm", {
           redirect: "error",
           credentials: "omit",
         }),
         162079,
       ),
     );
-    await run(pq, data);
-    self.postMessage(true);
+    self.postMessage(await run(pq, data));
   } catch {
     self.postMessage(false);
   } finally {

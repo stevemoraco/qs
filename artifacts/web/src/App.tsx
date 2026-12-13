@@ -2,7 +2,7 @@ import { Switch, Route, Router as WouterRouter, Redirect } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { getDsaPublicKey, getKemPublicKey, isAuthenticated } from "@/lib/auth";
+import { getDsaPublicKey, getKemPublicKey, isAuthenticated, vaultReloaded } from "@/lib/auth";
 import Landing from "@/pages/Landing";
 import Subscription from "@/pages/Subscription";
 import Enroll from "@/pages/Enroll";
@@ -22,6 +22,7 @@ const queryClient = new QueryClient({
 });
 
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
+  if (vaultReloaded()) return <Redirect to="/login" />;
   const offlineVaultAvailable =
     typeof navigator !== "undefined" &&
     !!getKemPublicKey() &&

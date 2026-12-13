@@ -124,7 +124,7 @@ const PRIVACY_FEATURES = [
   {
     icon: <Lock className="w-5 h-5" />,
     title: "Sign in on your device",
-    desc: "Your handle and device phrase work in the browser you registered.",
+    desc: "Use your handle and a compatible passkey to sign in.",
   },
   {
     icon: <Shield className="w-5 h-5" />,
@@ -141,7 +141,7 @@ const HERO_FEATURES = [
   { icon: <TimerOff className="w-4 h-4" />, label: "TTL starts after first view or immediately on send" },
   { icon: <EyeOff className="w-4 h-4" />, label: "Blur, tab, print, and background privacy shield" },
   { icon: <UserX className="w-4 h-4" />, label: "Codenamed users and rooms until deliberate reveal" },
-  { icon: <Fingerprint className="w-4 h-4" />, label: "Device phrase stays local" },
+  { icon: <Fingerprint className="w-4 h-4" />, label: "Passkey unlocks your vault" },
 ];
 
 const DECAY_TIMELINE = [

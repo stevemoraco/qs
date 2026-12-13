@@ -197,10 +197,36 @@ export function generateDevicePasscode(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// V2 has its own encrypted vault. Never write its private keys into the
+// legacy keyring or hydrate an unrelated v1 account over the active keys.
+const V2_ACTIVE = "qs.v2.active";
+let unlockedThisPage = false;
+export function vaultReloaded() { return !unlockedThisPage && vaultNeedsUnlock(); }
+let activeVault: Map<string, Uint8Array> | undefined;
+export function useVaultKeys(kemSk: Uint8Array, kemPk: Uint8Array, dsaSk: Uint8Array, dsaPk: Uint8Array) {
+  lockVault();
+  sessionStorage.setItem(V2_ACTIVE, "1");
+  unlockedThisPage = true;
+  activeVault = new Map([
+    [KEM_SK_KEY, kemSk.slice()], [KEM_PK_KEY, kemPk.slice()],
+    [DSA_SK_KEY, dsaSk.slice()], [DSA_PK_KEY, dsaPk.slice()],
+  ]);
+}
+export function vaultNeedsUnlock() {
+  return sessionStorage.getItem(V2_ACTIVE) === "1" && !activeVault;
+}
 export function clearToken(): void {
+  lockVault();
+  sessionStorage.removeItem(V2_ACTIVE);
   lastHandle = null;
   localLabels.clear();
   clearPersistentValue(TOKEN_KEY, TOKEN_COOKIE);
+}
+
+export function lockVault(): void {
+  for (const bytes of activeVault?.values() ?? []) bytes.fill(0);
+  activeVault = undefined;
+  clearEphemeralSecrets();
 }
 
 export function clearEphemeralSecrets(): void {
@@ -260,10 +286,14 @@ async function preserveKeyPairForHistory(current: {
 }
 
 export function getKemPublicKey(): string | null {
+  if (activeVault) return bytesToBase64(activeVault.get(KEM_PK_KEY)!);
+  if (vaultNeedsUnlock()) return null;
   return localStorage.getItem(KEM_PK_KEY);
 }
 
 export function getDsaPublicKey(): string | null {
+  if (activeVault) return bytesToBase64(activeVault.get(DSA_PK_KEY)!);
+  if (vaultNeedsUnlock()) return null;
   return localStorage.getItem(DSA_PK_KEY);
 }
 
@@ -331,6 +361,8 @@ export function getDsaSecretKey(): Uint8Array | null {
 }
 
 function getStoredBytes(key: string): Uint8Array | null {
+  if (activeVault) return activeVault.get(key)?.slice() ?? null;
+  if (vaultNeedsUnlock()) return null;
   if (isPrivateKey(key)) {
     const cached = getCachedPrivateKey(key);
     if (cached) return cached;
@@ -412,6 +444,7 @@ async function getValueFromIndexedDb(key: string): Promise<string | null> {
 }
 
 async function readHistoricalKeyPairs(): Promise<HistoricalKeyPair[]> {
+  if (vaultNeedsUnlock() || (activeVault && localStorage.getItem(DSA_PK_KEY) !== getDsaPublicKey())) return [];
   try {
     const raw = await getValueFromIndexedDb(HISTORICAL_KEYRING_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
@@ -444,6 +477,7 @@ async function deletePrivateKeysFromIndexedDb(): Promise<void> {
 }
 
 export async function hydrateKeyPairFromIndexedDb(): Promise<boolean> {
+  if (activeVault || vaultNeedsUnlock()) return !!activeVault;
   const db = await openKeyDb();
   if (!db) return false;
   const keys = [KEM_SK_KEY, KEM_PK_KEY, DSA_SK_KEY, DSA_PK_KEY];
@@ -479,6 +513,7 @@ export async function hydrateKeyPairFromIndexedDb(): Promise<boolean> {
 }
 
 export function clearAll(): void {
+  clearToken();
   lastHandle = null;
   localLabels.clear();
   clearPersistentValue(TOKEN_KEY, TOKEN_COOKIE);

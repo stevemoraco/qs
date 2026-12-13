@@ -1,3 +1,4 @@
+import { exchange } from "@/lib/auth-v2";
 import { useState, useEffect, useMemo, useRef, useLayoutEffect } from "react";
 import { useLocation } from "wouter";
 import {
@@ -48,7 +49,7 @@ import {
   ApiError,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { clearEphemeralSecrets, clearToken, getDsaPublicKey, getDsaPublicKeysAsync, getKemSecretKeysAsync, getLastHandle, getLocalKeyPairAsync, getToken, getUnsealedHandleLabels, hashIdentityCode, authenticateDevice, rememberUnsealedHandle, setAuthHandle, setLastHandle, setToken, storeKeyPair } from "@/lib/auth";
+import { lockVault, clearEphemeralSecrets, clearToken, getDsaPublicKey, getDsaPublicKeysAsync, getKemSecretKeysAsync, getLastHandle, getLocalKeyPairAsync, getToken, getUnsealedHandleLabels, hashIdentityCode, rememberUnsealedHandle, setLastHandle, setToken, storeKeyPair } from "@/lib/auth";
 import { clearBytes, decryptMessage, encryptMessage, importMessageKey, CIPHER_SUITE } from "@/lib/crypto";
 import { RevealSurface } from "@/lib/reveal";
 import { guardDeadline, startGuard, freshnessMs } from "@/lib/on-device-vision";
@@ -1932,7 +1933,7 @@ function ProfilePanel({
     setPendingUpdate({ code, message, data, isLastActiveHandle, stage: isLastActiveHandle ? 1 : 0 });
   };
 
-  const confirmPendingUpdate = async (confirmation: string) => {
+  const confirmPendingUpdate = async () => {
     if (!pendingUpdate || updateCode.isPending) return;
     if (pendingUpdate.isLastActiveHandle && pendingUpdate.stage < 3) {
       setPendingUpdate({ ...pendingUpdate, stage: pendingUpdate.stage + 1 });
@@ -1943,10 +1944,7 @@ function ProfilePanel({
       try {
         const localHandle = getLastHandle();
         if (!localHandle) throw new Error("Enter your handle on the login screen before disabling your last handle.");
-        const auth = await authenticateDevice(localHandle, confirmation);
-
-        setToken(auth.token);
-        setAuthHandle(auth.authHandle);
+        setToken(await exchange("login",localHandle,me.id));
         data = { ...data, confirmLastHandleDisable: true };
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : "Fresh device verification failed.");
@@ -2203,7 +2201,7 @@ function ProfilePanel({
           pendingUpdate={pendingUpdate}
           updatePending={updateCode.isPending}
           onCancel={() => setPendingUpdate(null)}
-          onConfirm={phrase => void confirmPendingUpdate(phrase)}
+          onConfirm={() => void confirmPendingUpdate()}
         />
       )}
     </div>
@@ -2224,9 +2222,8 @@ function ConfirmCodeUpdateModal({
   };
   updatePending: boolean;
   onCancel: () => void;
-  onConfirm: (phrase: string) => void;
+  onConfirm: () => void;
 }) {
-  const [confirmation, setConfirmation] = useState("");
   return (
     <div className="fixed inset-0 z-[60] bg-background/90 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="w-full max-w-md border border-border bg-card p-5 shadow-2xl">
@@ -2241,7 +2238,7 @@ function ConfirmCodeUpdateModal({
         </h3>
         <p className="font-mono text-xs text-muted-foreground leading-relaxed">
           {pendingUpdate.isLastActiveHandle
-            ? "This is your last active handle. If you disable it and then log out, you may not be able to recover this account. The final confirmation requires your device phrase."
+            ? "This is your last active handle. If you disable it and then log out, you may not be able to recover this account. The final confirmation requires your passkey."
             : pendingUpdate.message}
         </p>
         {pendingUpdate.isLastActiveHandle && (
@@ -2249,11 +2246,6 @@ function ConfirmCodeUpdateModal({
             Step {pendingUpdate.stage} of 3: confirm you understand this can lock you out.
           </p>
         )}
-                  {pendingUpdate.isLastActiveHandle && pendingUpdate.stage === 3 && (
-            <input type="password" autoComplete="current-password" placeholder="Device phrase"
-              value={confirmation} onChange={e => setConfirmation(e.target.value)}
-              className="bg-background px-2 border border-border" />
-          )}
         <div className="grid grid-cols-2 gap-2 mt-5">
           <button type="button" onClick={onCancel} className="border border-border px-3 py-2.5 font-mono text-xs hover:border-primary/50">
             CANCEL
@@ -2261,7 +2253,7 @@ function ConfirmCodeUpdateModal({
           <button
             type="button"
             disabled={updatePending}
-            onClick={() => onConfirm(confirmation)}
+            onClick={() => onConfirm()}
             className="bg-destructive text-destructive-foreground px-3 py-2.5 font-mono text-xs disabled:opacity-50"
           >
             {pendingUpdate.isLastActiveHandle && pendingUpdate.stage === 3 ? "VERIFY DEVICE" : "CONFIRM"}
@@ -3047,7 +3039,6 @@ export default function ChatApp() {
   const lockGeneration = useRef(0);
   const [privacyNeedsHandle, setPrivacyNeedsHandle] = useState(() => !getLastHandle());
   const [isUnlockingPrivacy, setIsUnlockingPrivacy] = useState(false);
-  const [unlockPhrase, setUnlockPhrase] = useState("");
   const [keyRepairStatus, setKeyRepairStatus] = useState<{ ok: boolean; reason: string } | null>(null);
   const [keyRepairBusy, setKeyRepairBusy] = useState(false);
   const [revealedNameId, setRevealedNameId] = useState<string | null>(null);
@@ -3079,10 +3070,7 @@ export default function ChatApp() {
   const refreshSessionForKeyUpload = async (): Promise<void> => {
     const handle = normalizeCodeInput(getLastHandle() ?? privacyHandle ?? "");
     if (!handle) throw new Error("Fresh device verification is required before replacing this device key.");
-    const auth = await authenticateDevice(handle, unlockPhrase);
-    setUnlockPhrase("");
-    setToken(auth.token);
-    setAuthHandle(auth.authHandle);
+    setToken(await exchange("login",handle,me?.id ?? ""));
     setLastHandle(handle);
   };
 
@@ -3347,11 +3335,10 @@ export default function ChatApp() {
     setRevealedNameId(null);
   };
   const lockPrivacyShield = (reason: string) => {
-    clearEphemeralSecrets();
+    lockVault();
     lockGeneration.current++;
     window.dispatchEvent(new Event("qs-cover"));
     clearNameReveal();
-    setUnlockPhrase("");
     setPrivacyShield({ active: true, reason });
   };
 
@@ -3387,12 +3374,10 @@ export default function ChatApp() {
       attemptedHandle = handle;
       if (!online || !handle) throw new Error("Connect and supply your original handle to unlock.");
       const generation = lockGeneration.current;
-      const data = await authenticateDevice(handle, unlockPhrase);
+      const token = await exchange("login",handle,me?.id ?? "", () => generation === lockGeneration.current && !document.hidden && document.hasFocus());
       if (generation !== lockGeneration.current || document.hidden || !document.hasFocus()) return;
-      setToken(data.token);
-      setAuthHandle(data.authHandle);
+      setToken(token);
       setLastHandle(handle);
-      setUnlockPhrase("");
       setPrivacyShield({ active: false, reason: "" });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Device verification failed.";
@@ -3515,11 +3500,8 @@ export default function ChatApp() {
               data-testid="input-privacy-shield-handle"
             />
           ) : (
-            <p className="text-xs mt-5">Use this browser’s device phrase</p>
+            <p className="text-xs mt-5">Verify with your passkey</p>
           )}
-          <input type="password" autoComplete="current-password" placeholder="Device phrase"
-            value={unlockPhrase} onChange={e => setUnlockPhrase(e.target.value)}
-            className="mt-3 px-3 py-2 border border-border bg-background" />
           <button
             type="button"
             onClick={() => void unlockPrivacyShield("manual")}
@@ -3562,7 +3544,6 @@ export default function ChatApp() {
             <p className="font-mono text-[10px] tracking-widest text-destructive">LOCAL DECRYPT KEYS NOT LINKED</p>
             <p className="font-mono text-[10px] text-muted-foreground mt-0.5">{keyRepairStatus.reason}</p>
           </div>
-          <input type="password" autoComplete="current-password" placeholder="Device phrase" value={unlockPhrase} onChange={e => setUnlockPhrase(e.target.value)} className="bg-background border border-border p-2" />
           <button
             type="button"
             onClick={() => void rotateLocalKeys()}
@@ -3602,7 +3583,7 @@ export default function ChatApp() {
               <Github className="w-5 h-5" />
             </a>
             <button type="button" onClick={() => setLocation("/enroll")}
-              className="font-mono text-xs text-primary hover:underline">Set up login</button>
+              className="font-mono text-xs text-primary hover:underline">Add a passkey</button>
             <button
               onClick={() => logout.mutate()}
               className="inline-flex h-10 w-10 items-center justify-center border border-transparent text-muted-foreground hover:text-foreground hover:border-border hover:bg-accent/30 transition-colors"
