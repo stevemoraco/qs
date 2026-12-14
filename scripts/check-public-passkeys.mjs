@@ -46,7 +46,14 @@ try {
         if (
           await page
             .locator(
-              'input[type=password], input[name=phrase], a[href="/login/legacy"]',
+              [
+                'input[type=password]',
+                'input[name=phrase i]',
+                'input[name=password i]',
+                'input[autocomplete~="current-password" i]',
+                'input[autocomplete~="new-password" i]',
+                'a[href="/login/legacy"]',
+              ].join(", "),
             )
             .count()
         )
