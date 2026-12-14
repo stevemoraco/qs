@@ -34,8 +34,15 @@ try {
           exact: true,
         }).isVisible()))
           issues.push("unexpected form");
-        if (!(await page.locator("input[name=handle]").isVisible()))
-          issues.push("missing username");
+        const form = page.locator("form").filter({
+          has: page.getByRole("heading", { name: headings[expected], exact: true }),
+        });
+        const username = form.locator("input[name=handle]");
+        if (!(await username.isVisible()) || !(await username.isEditable()))
+          issues.push("username unavailable");
+        const submit = form.getByRole("button", { name: "Continue", exact: true });
+        if (!(await submit.isVisible()) || !(await submit.isEnabled()))
+          issues.push("passkey action unavailable");
         if (
           await page
             .locator(
